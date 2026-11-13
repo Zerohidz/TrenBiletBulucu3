@@ -450,19 +450,25 @@ JS_DURUM = """
   }
   clearInterval(window.__tbbSayac);
   d.style.background = renk;
-  const yaz = (k) => { d.textContent = '🤖 Bilet Avcısı · ' + metin + (k > 0 ? `\nSonraki arama: ${k} sn` : ''); };
+  const yaz = (k) => { d.textContent = '🤖 Bilet Avcısı · ' + metin + (k > 0 ? `\\nSonraki arama: ${k} sn` : ''); };
   let kalan = saniye || 0; yaz(kalan);
   if (kalan > 0) window.__tbbSayac = setInterval(() => { kalan--; yaz(kalan); if (kalan <= 0) clearInterval(window.__tbbSayac); }, 1000);
-  document.title = '🤖 ' + metin.split('\n')[0];
+  document.title = '🤖 ' + metin.split('\\n')[0];
 }
 """
 
 
+_durum_hatasi_yazildi = False
+
+
 async def durum(page: Page, metin: str, renk: str = "#2f7dd3", saniye: float = 0) -> None:
+    global _durum_hatasi_yazildi
     try:
         await page.evaluate(JS_DURUM, [metin, renk, int(saniye)])
-    except Exception:  # noqa: BLE001  (sayfa geçişindeyse sorun değil)
-        pass
+    except Exception as e:  # noqa: BLE001  (sayfa geçişindeyse sorun değil; ama kalıcı hatayı gizleme)
+        if not _durum_hatasi_yazildi and "closed" not in str(e) and "destroyed" not in str(e):
+            _durum_hatasi_yazildi = True
+            log(f"⚠️ Durum şeridi çizilemedi: {str(e).splitlines()[0]}")
 
 
 JS_TESHIS = """
