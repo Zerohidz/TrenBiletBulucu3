@@ -513,6 +513,10 @@ class Bacak:
     tarih: str  # GG.AA.YYYY
     saat: tuple[int, int]
 
+    @property
+    def anahtar(self) -> str:
+        return f"{self.kalkis['id']}-{self.varis['id']}-{self.tarih}"
+
     def govde(self, yolcu: int) -> dict:
         g, a, y = self.tarih.split(".")
         return {
@@ -607,13 +611,12 @@ def _sure_ozet(sureler: list[tuple[str, float]]) -> str:
     return ", ".join(parca)
 
 
-async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet: str) -> str:
-    """Sitenin kendi ekranından seferi açıp boş bir koltuğu seçer; site koltuğu 10 dk ayırır.
+class SinifKapali(RuntimeError):
+    """Kartta sınıf düğmesi tıklanamaz halde (ekrandaki liste eski olabilir)."""
 
-    Kullanıcının elle yaptığı adımların aynısı: arama → sefer kartı → sınıf → Seçin → Devam Et →
-    boş koltuk → cinsiyet. Başarılıysa koltuk bilgisini döndürür; olmazsa hangi adımda kaldığını
-    söyleyen hata fırlatır ve o anın ekran görüntüsünü kaydeder.
-    """
+
+async def sefer_listesine_git(page: Page, bacak: Bacak) -> list[tuple[str, float]]:
+    """Ana sayfadaki formu kullanıcı gibi doldurup sefer listesi sayfasını açar."""
     adim = "başlangıç"
     sureler: list[tuple[str, float]] = [(adim, time.monotonic())]
     try:
@@ -654,10 +657,20 @@ async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
         sureler.append((adim, time.monotonic()))
         await page.locator("#searchSeferButton").click()
         await page.wait_for_selector("#gidis0", timeout=30000)
+        await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
+        await siteyi_hazirla(page)  # goto sayfayı yeniledi, store referansını yeniden bul
+        return sureler
+    except Exception as e:
+        raise await _adim_hatasi(page, adim, e, sureler) from e
 
-        adim = "sefer kartı"
 
-        sureler.append((adim, time.monotonic()))
+async def koltuk_sec(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet: str,
+                     sureler: list[tuple[str, float]] | None = None) -> str:
+    """Sefer listesi sayfasındayken kartı açıp boş bir koltuğu seçer; site koltuğu 10 dk ayırır."""
+    adim = "sefer kartı"
+    sureler = sureler or []
+    sureler.append((adim, time.monotonic()))
+    try:
         saat = datetime.fromtimestamp(tren["kalkis"] / 1000, TZ).strftime("%H:%M")
         kartlar = page.locator("div[id^=gidis]").filter(has_text=str(tren["no"])).filter(has_text=saat)
         await kartlar.first.wait_for(timeout=8000)
@@ -670,7 +683,7 @@ async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
         await sinif_btn.wait_for(timeout=8000)
         if "disabled" in (await sinif_btn.get_attribute("class") or ""):
             durumlar = await kart.locator(".btnTicketType").all_inner_texts()
-            raise RuntimeError("sitede sınıf DOLU görünüyor: " + " / ".join(" ".join(d.split())[:40] for d in durumlar))
+            raise SinifKapali("sitede sınıf DOLU görünüyor: " + " / ".join(" ".join(d.split())[:40] for d in durumlar))
         await sinif_btn.click()
         adim = "Seçin"
         sureler.append((adim, time.monotonic()))
@@ -719,13 +732,57 @@ async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
         sureler.append((adim, time.monotonic()))
         raise RuntimeError("haritada tıklanabilir boş koltuk kalmadı (kapılmış olabilir)")
     except Exception as e:
-        dosya = VERI_DIZIN / f"tutma_hatasi_{datetime.now():%H%M%S}.png"
-        try:
-            await page.screenshot(path=str(dosya))
-        except Exception:  # noqa: BLE001
-            dosya = None
-        raise RuntimeError(f"[{adim}] {str(e).splitlines()[0]}" + (f" (ekran: {dosya})" if dosya else "")
-                           + " | süreler: " + _sure_ozet(sureler)) from e
+        raise await _adim_hatasi(page, adim, e, sureler) from e
+
+
+async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet: str) -> str:
+    """Sefer listesi zaten açıksa doğrudan karttan, değilse ana sayfadan başlayarak koltuk tutar."""
+    if not (await sefer_listesinde_mi(page) and await page.evaluate("() => window.__tbbBacak") == bacak.anahtar):
+        return await koltuk_sec(page, bacak, tren, sinif, cinsiyet, await sefer_listesine_git(page, bacak))
+    # Listede bekliyoruz: önce doğrudan karta dene. Sınıf düğmesi tıklanamaz haldeyse ekrandaki
+    # liste eskidir; bir gün ileri, bir gün geri gidip tazele ve bir kez daha dene.
+    try:
+        return await koltuk_sec(page, bacak, tren, sinif, cinsiyet)
+    except Exception as e:  # noqa: BLE001
+        if not isinstance(e.__cause__, SinifKapali):
+            raise
+        log("   ekrandaki liste eski, bir gün ileri-geri gidip tazeleniyor...")
+    sureler: list[tuple[str, float]] = [("liste tazeleme", time.monotonic())]
+    try:
+        await listeyi_tazele(page, bacak)
+    except Exception as e:  # noqa: BLE001
+        log(f"   liste tazelenemedi ({str(e).splitlines()[0]}), baştan açılıyor")
+        sureler = await sefer_listesine_git(page, bacak)
+    return await koltuk_sec(page, bacak, tren, sinif, cinsiyet, sureler)
+
+
+AYLAR = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+
+
+def _gun_dugmesi(page: Page, gun: date):
+    return page.locator("button.slideArea", has_text=f"{gun.day} {AYLAR[gun.month - 1]}").first
+
+
+async def listeyi_tazele(page: Page, bacak: Bacak) -> None:
+    """Sefer listesinde bir gün ileri sonra geri gider; kartlar sunucudaki güncel hali gösterir."""
+    hedef = datetime.strptime(bacak.tarih, "%d.%m.%Y").date()
+    for gun in (hedef + timedelta(days=1), hedef):
+        async with page.expect_response(lambda r: "train-availability" in r.url, timeout=20000):
+            await _gun_dugmesi(page, gun).click(timeout=5000)
+    await page.wait_for_selector("#gidis0", timeout=10000)
+
+
+async def sefer_listesinde_mi(page: Page) -> bool:
+    return "/sefer-listesi" in page.url and await page.locator("#gidis0").count() > 0
+
+
+async def _adim_hatasi(page: Page, adim: str, e: Exception, sureler: list) -> RuntimeError:
+    dosya = VERI_DIZIN / f"tutma_hatasi_{datetime.now():%H%M%S}.png"
+    try:
+        await page.screenshot(path=str(dosya))
+    except Exception:  # noqa: BLE001
+        pass
+    return RuntimeError(f"[{adim}] {str(e).splitlines()[0]} (ekran: {dosya}) | süreler: {_sure_ozet(sureler)}")
 
 
 async def siteyi_hazirla(page: Page) -> None:
@@ -795,6 +852,21 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
         log(f"🚆 {a.ozet()}")
         log("   Nöbet başladı. Kapatmak için bu pencereyi kapat ya da Ctrl+C.")
 
+        async def listede_bekle() -> None:
+            """Yer çıkınca saniye kaybetmemek için botun sekmesini ilk bacağın sefer listesinde tutar."""
+            if await sefer_listesinde_mi(page) and await page.evaluate("() => window.__tbbBacak") == bacaklar[0].anahtar:
+                return
+            try:
+                await durum(page, "Sefer listesi açılıyor (yer çıkınca doğrudan buradan tutulacak)...", "#555")
+                await sefer_listesine_git(page, bacaklar[0])
+                log("📋 Sefer listesi açık; yer çıkınca buradan tutulacak.")
+            except Exception as e:  # noqa: BLE001  (ana sayfadan da arama yapılabilir, nöbet sürsün)
+                log(f"   sefer listesi açılamadı, ana sayfadan aranacak: {str(e).splitlines()[0]}")
+                try:
+                    await page.goto(SITE, wait_until="domcontentloaded")
+                except Exception:  # noqa: BLE001
+                    pass
+
         son_bildirilen: set = set()
         son_ozet = "henüz yok"
         art_arda_hata = 0
@@ -818,6 +890,8 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                         pass
                     ctx, page = await tarayici_ac(pw, args)
                 await siteyi_hazirla(page)
+            if a.otomatik_tut and a.yolcu == 1:
+                await listede_bekle()
             for b in bacaklar:
                 await durum(page, f"🔄 Tur {tur} aranıyor... (önceki: {son_ozet})", "#2f7dd3")
                 try:
@@ -883,10 +957,6 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                         await asyncio.Event().wait()
                     log("   Hiçbir koltuk tutulamadı, aramaya dönülüyor.")
                     bildir("Yer çıktı ama TUTAMADIM", "Hızlıysan elle dene:\n" + "\n".join(bulunan[:3]), ses="uyari")
-                    try:
-                        await page.goto(SITE, wait_until="domcontentloaded")
-                    except Exception:  # noqa: BLE001
-                        pass
                     imza = set()  # tekrar görünürse yine dene
                 elif imza - son_bildirilen:
                     bildir("🎫 BİLET BULUNDU!", "\n".join(bulunan[:6]))
@@ -905,7 +975,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
             else:
                 son_ozet = f"{saat} · " + (" | ".join(ozetler) or "hata")
                 await durum(page, f"Son kontrol {saat} · tur {tur} · " + (" | ".join(ozetler) or "hata")
-                            + "\nBu sekme botun; siteyi kullanacaksan yeni sekme aç",
+                            + "\nBu sekme botun, sefer listesinde bekliyor; siteyi kullanacaksan yeni sekme aç",
                             "#2f7dd3" if ozetler else "#c0392b", bekle)
             await asyncio.sleep(bekle)
 
