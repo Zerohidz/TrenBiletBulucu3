@@ -761,7 +761,9 @@ AYLAR = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağu
 
 
 def _gun_dugmesi(page: Page, gun: date):
-    return page.locator("button.slideArea", has_text=f"{gun.day} {AYLAR[gun.month - 1]}").first
+    # Şeritte kaydırma için çoğaltılmış (id'siz, tıklanınca bir şey yapmayan) kopyalar ve gelecek
+    # yılın aynı günleri de var; gerçek düğmeler btnSlickGidisN, bu yılınki en küçük N'li olan.
+    return page.locator("button.slideArea[id^=btnSlickGidis]", has_text=f"{gun.day} {AYLAR[gun.month - 1]}").first
 
 
 async def listeyi_tazele(page: Page, bacak: Bacak) -> None:
