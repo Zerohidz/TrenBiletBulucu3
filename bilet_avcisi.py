@@ -768,8 +768,51 @@ async def listeyi_tazele(page: Page, bacak: Bacak) -> None:
     hedef = datetime.strptime(bacak.tarih, "%d.%m.%Y").date()
     for gun in (hedef + timedelta(days=1), hedef):
         async with page.expect_response(lambda r: "train-availability" in r.url, timeout=20000):
-            await _gun_dugmesi(page, gun).click(timeout=5000)
+            await _gun_dugmesi(page, gun).dispatch_event("click", timeout=5000)
     await page.wait_for_selector("#gidis0", timeout=10000)
+
+
+def cevabi_ayikla(r: dict) -> dict:
+    """train-availability cevabını JS_ARA ile aynı biçime çevirir."""
+    if not isinstance(r, dict) or not r.get("trainLegs"):
+        return {"ok": False, "status": 0, "msg": json.dumps(r, ensure_ascii=False)[:300]}
+    trenler = []
+    for ta in (r["trainLegs"][0].get("trainAvailabilities") or []):
+        for t in (ta.get("trains") or []):
+            seg = t.get("segments") or []
+            if not seg:
+                continue
+            trenler.append({
+                "ad": t.get("commercialName") or t.get("name"), "tip": t.get("type"), "no": t.get("number"),
+                "kalkis": seg[0]["departureTime"], "varis": seg[-1]["arrivalTime"],
+                "siniflar": [{"ad": (c.get("cabinClass") or {}).get("name", "?"), "bos": c.get("availabilityCount") or 0}
+                             for c in (t.get("cabinClassAvailabilities") or [])],
+            })
+    return {"ok": True, "trenler": trenler}
+
+
+async def listeden_ara(page: Page, bacak: Bacak, yolcu: int) -> dict:
+    # Not: gerçek fare tıklaması yerine DOM click olayı. Fare tıklaması Chromium'un pencereyi
+    # öne çıkarmasına yol açıyor; her turda kullanıcının odağını çalıyordu.
+    """Sefer listesinde bir gün ileri, sonra aranan güne tıklar. Ekrandaki kartlar güncellenir,
+    aranan günün cevabı da sonuç olarak döner. Böylece yer çıkınca liste zaten tazedir."""
+    hedef = datetime.strptime(bacak.tarih, "%d.%m.%Y").date()
+    try:
+        async with page.expect_response(lambda x: "train-availability" in x.url, timeout=15000):
+            await _gun_dugmesi(page, hedef + timedelta(days=1)).dispatch_event("click", timeout=5000)
+        async with page.expect_response(lambda x: "train-availability" in x.url, timeout=15000) as bilgi:
+            await _gun_dugmesi(page, hedef).dispatch_event("click", timeout=5000)
+        cevap = await bilgi.value
+    except Exception as e:  # noqa: BLE001  (tıklama istek doğurmadı: bu tur arka plandan ara)
+        log(f"   gün düğmesi cevap getirmedi ({str(e).splitlines()[0][:80]}), bu tur arka plandan aranıyor")
+        return await page.evaluate(JS_ARA, bacak.govde(yolcu))
+    try:
+        veri = await cevap.json()
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "status": cevap.status, "msg": (await cevap.text())[:300]}
+    if not cevap.ok:
+        return {"ok": False, "status": cevap.status, "msg": json.dumps(veri, ensure_ascii=False)[:300]}
+    return cevabi_ayikla(veri)
 
 
 async def sefer_listesinde_mi(page: Page) -> bool:
@@ -795,13 +838,13 @@ async def siteyi_hazirla(page: Page) -> None:
     raise RuntimeError("Sitenin store'u bulunamadı. TCDD sitesi yapısını değiştirmiş olabilir.")
 
 
-async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: int) -> dict:
+async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: int, liste: bool = False) -> dict:
     """Aramayı başlatır; captcha çıkarsa kullanıcıyı bekler, çıkmadan takılırsa bırakır.
 
     Captcha yokken `takilma` sn içinde cevap gelmezse istek askıda sayılır; çağıran sayfayı
     yeniler. Captcha görünürse kullanıcıya `zaman_asimi` sn tanınır.
     """
-    gorev = asyncio.create_task(page.evaluate(JS_ARA, bacak.govde(yolcu)))
+    gorev = asyncio.create_task(listeden_ara(page, bacak, yolcu) if liste else page.evaluate(JS_ARA, bacak.govde(yolcu)))
     uyarildi = False
     captcha_basi: float | None = None  # kutu ne zamandan beri açık
     loop = asyncio.get_running_loop()
@@ -873,6 +916,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
         tur = 0
         while True:
             tur += 1
+            tur_basi = time.monotonic()
             bulunan: list[str] = []
             imza: set = set()
             ozetler: list[str] = []
@@ -896,7 +940,9 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                 await durum(page, f"🔄 Tur {tur} aranıyor... (önceki: {son_ozet})", "#2f7dd3")
                 try:
                     await siteyi_hazirla(page)
-                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma)
+                    liste = (await sefer_listesinde_mi(page)
+                             and await page.evaluate("() => window.__tbbBacak") == b.anahtar)
+                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma + (40 if liste else 0), liste)
                 except Exception as e:  # noqa: BLE001
                     sonuc = {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
 
@@ -967,7 +1013,8 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                         await asyncio.Event().wait()
             son_bildirilen = imza  # yer kapanıp tekrar açılırsa yeniden bildirilir
 
-            bekle = a.aralik * random.uniform(0.7, 1.3)
+            # Aralık, aramaların başlangıçları arasındaki süre: arama uzun sürdüyse o kadar az bekle.
+            bekle = max(1.0, a.aralik * random.uniform(0.7, 1.3) - (time.monotonic() - tur_basi))
             log(f"😴 {bekle:.0f} sn sonra tekrar (tur {tur})")
             saat = datetime.now().strftime("%H:%M:%S")
             if bulunan:
