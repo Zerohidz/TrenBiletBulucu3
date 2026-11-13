@@ -211,13 +211,15 @@ class Ayarlar:
     yolcu: int = 1
     aralik: float = 30
     bulunca_dur: bool = False
+    sadece_yht: bool = False
 
     def ozet(self) -> str:
         s = f"{self.nereden} → {self.nereye} | gidiş {self.gidis} {self.saat or 'tüm gün'}"
         if self.donus:
             s += f" | dönüş {self.donus} {self.donus_saat or 'tüm gün'}"
         ad = {k: g for g, k in VAGONLAR}
-        return s + f" | {', '.join(ad.get(v, v) for v in self.vagonlar)} | {self.yolcu} kişi"
+        s += f" | {', '.join(ad.get(v, v) for v in self.vagonlar)} | {self.yolcu} kişi"
+        return s + (" | sadece YHT" if self.sadece_yht else "")
 
     def kaydet(self) -> None:
         AYAR_DOSYASI.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -345,13 +347,19 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
     if vagonlar is None:
         return None
 
+    yht = questionary.select("Tren tipi:", style=stil, choices=[
+        Choice("Hepsi (YHT, ekspres, bölgesel...)", value=False),
+        Choice("Sadece hızlı tren (YHT)", value=True)]).ask()
+    if yht is None:
+        return None
+
     yolcu = questionary.select("Kaç kişi?", style=stil,
                                choices=[Choice(f"{i} kişi", value=i) for i in range(1, 7)]).ask()
     if yolcu is None:
         return None
 
     aralik = questionary.select("Ne sıklıkla baksın?", style=stil, default=None, choices=[
-        Choice("15 saniyede bir", value=15), Choice("30 saniyede bir (önerilen)", value=30),
+        Choice("10 saniyede bir (en hızlı)", value=10), Choice("15 saniyede bir", value=15), Choice("30 saniyede bir (önerilen)", value=30),
         Choice("1 dakikada bir", value=60), Choice("2 dakikada bir", value=120),
         Choice("5 dakikada bir", value=300)]).ask()
     if aralik is None:
@@ -364,7 +372,7 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
         return None
 
     a = Ayarlar(nereden["name"], nereye["name"], gidis, donus, saat, donus_saat,
-                vagonlar, yolcu, aralik, dur)
+                vagonlar, yolcu, aralik, dur, yht)
     print()
     if not questionary.confirm(f"Başlansın mı?\n  {a.ozet()}\n ", default=True, style=stil).ask():
         return None
@@ -420,6 +428,45 @@ async (body) => {
 }
 """
 
+# Bot ne yaptığını tarayıcıda gösterir (terminal görünmüyor olabilir).
+JS_DURUM = """
+([metin, renk, saniye]) => {
+  let d = document.getElementById('tbb-durum');
+  if (!d) {
+    d = document.createElement('div');
+    d.id = 'tbb-durum';
+    d.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;' +
+      'padding:10px 18px;border-radius:10px;color:#fff;font:600 15px/1.4 system-ui,sans-serif;' +
+      'box-shadow:0 6px 20px rgba(0,0,0,.3);max-width:92vw;white-space:pre-line;text-align:center;pointer-events:none';
+    document.body.appendChild(d);
+  }
+  clearInterval(window.__tbbSayac);
+  d.style.background = renk;
+  const yaz = (k) => { d.textContent = '🤖 Bilet Avcısı · ' + metin + (k > 0 ? `\nSonraki arama: ${k} sn` : ''); };
+  let kalan = saniye || 0; yaz(kalan);
+  if (kalan > 0) window.__tbbSayac = setInterval(() => { kalan--; yaz(kalan); if (kalan <= 0) clearInterval(window.__tbbSayac); }, 1000);
+  document.title = '🤖 ' + metin.split('\n')[0];
+}
+"""
+
+
+async def durum(page: Page, metin: str, renk: str = "#2f7dd3", saniye: float = 0) -> None:
+    try:
+        await page.evaluate(JS_DURUM, [metin, renk, int(saniye)])
+    except Exception:  # noqa: BLE001  (sayfa geçişindeyse sorun değil)
+        pass
+
+
+JS_TESHIS = """
+() => ({
+  url: location.href,
+  overlay: (document.querySelector('[data-captcha-overlay]') || {}).style?.display || 'yok',
+  turnstileIframe: !!document.querySelector('iframe[src*="challenges.cloudflare"]'),
+  store: !!window.__tbbStore,
+  gorunur: document.visibilityState,
+})
+"""
+
 JS_CAPTCHA_ACIK = """
 () => { const o = document.querySelector('[data-captcha-overlay]'); return !!o && o.style.display !== 'none'; }
 """
@@ -466,7 +513,8 @@ async def tarayici_ac(pw, args) -> tuple[BrowserContext, Page]:
         no_viewport=True,
         locale="tr-TR",
         timezone_id="Europe/Istanbul",
-        args=["--disable-blink-features=AutomationControlled", "--start-maximized"],
+        args=["--disable-blink-features=AutomationControlled", "--start-maximized"]
+        + ([f"--remote-debugging-port={args.debug_port}"] if args.debug_port else []),
         ignore_default_args=["--enable-automation"],
     )
     # Sırayla dene. Windows'ta Edge her makinede yüklü gelir, ek indirme gerekmez.
@@ -505,15 +553,26 @@ async def siteyi_hazirla(page: Page) -> None:
     raise RuntimeError("Sitenin store'u bulunamadı. TCDD sitesi yapısını değiştirmiş olabilir.")
 
 
-async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int) -> dict:
-    """Aramayı başlatır; beklerken captcha çıkarsa kullanıcıyı uyarır."""
+async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: int) -> dict:
+    """Aramayı başlatır; captcha çıkarsa kullanıcıyı bekler, çıkmadan takılırsa bırakır.
+
+    Captcha yokken `takilma` sn içinde cevap gelmezse istek askıda sayılır; çağıran sayfayı
+    yeniler. Captcha görünürse kullanıcıya `zaman_asimi` sn tanınır.
+    """
     gorev = asyncio.create_task(page.evaluate(JS_ARA, bacak.govde(yolcu)))
     uyarildi = False
-    bitis = asyncio.get_running_loop().time() + zaman_asimi
+    loop = asyncio.get_running_loop()
+    baslangic = loop.time()
     while not gorev.done():
-        if asyncio.get_running_loop().time() > bitis:
+        gecen = loop.time() - baslangic
+        if gecen > zaman_asimi or (not uyarildi and gecen > takilma):
             gorev.cancel()
-            return {"ok": False, "status": -1, "msg": "zaman aşımı"}
+            try:
+                teshis = await page.evaluate(JS_TESHIS)
+            except Exception as e:  # noqa: BLE001
+                teshis = f"teşhis alınamadı: {str(e).splitlines()[0]}"
+            return {"ok": False, "status": -1, "yenile": True,
+                    "msg": f"{gecen:.0f} sn cevap gelmedi, istek askıda. Sayfa: {teshis}"}
         try:
             acik = await page.evaluate(JS_CAPTCHA_ACIK)
         except Exception:  # noqa: BLE001  (sayfa geçişi sırasında olabilir)
@@ -521,6 +580,7 @@ async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int) -> dict:
         if acik and not uyarildi:
             uyarildi = True
             log("🧩 CAPTCHA çıktı. Tarayıcıda kutucuğu işaretle, bekliyorum...")
+            await durum(page, "Doğrulama gerekiyor: kutucuğu işaretle", "#e67e22")
             bildir("Bilet Avcısı: doğrulama gerekiyor", "Tarayıcıda 'Gerçek kişi olduğunuzu doğrulayın' kutucuğunu işaretle.")
             await page.bring_to_front()
         await asyncio.wait({gorev}, timeout=2)
@@ -553,18 +613,20 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
             tur += 1
             bulunan: list[str] = []
             imza: set = set()
+            ozetler: list[str] = []
             for b in bacaklar:
+                await durum(page, f"Tur {tur}: {b.etiket} aranıyor...", "#555")
                 try:
                     await siteyi_hazirla(page)
-                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi)
+                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma)
                 except Exception as e:  # noqa: BLE001
                     sonuc = {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
 
                 if not sonuc["ok"]:
                     art_arda_hata += 1
                     log(f"⚠️ {b.etiket} arama hatası ({sonuc['status']}): {sonuc['msg']}")
-                    if art_arda_hata >= 3:
-                        log("🔄 Üst üste hata. Sayfa yenileniyor...")
+                    if sonuc.get("yenile") or art_arda_hata >= 3:
+                        log("🔄 Sayfa yenileniyor...")
                         try:
                             await page.goto(SITE, wait_until="domcontentloaded")
                         except Exception as e:  # noqa: BLE001
@@ -576,6 +638,8 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                 trenler = sonuc["trenler"]
                 uygun = 0
                 for t in trenler:
+                    if a.sadece_yht and t["tip"] != "YHT":
+                        continue
                     yerler = eslesen_yerler(t, a.vagonlar, a.yolcu, b.saat)
                     if not yerler:
                         continue
@@ -586,6 +650,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                                    + ", ".join(f"{ad}: {n} boş" for ad, n in yerler))
                     imza |= {(b.etiket, b.tarih, t["no"], ad) for ad, _ in yerler}
                 log(f"🔎 {b.etiket}: {len(trenler)} sefer, {uygun} tanesinde istenen vagonda yer var")
+                ozetler.append(f"{b.etiket}: {len(trenler)} sefer, {uygun} uygun")
 
             if bulunan:
                 if imza != son_bildirilen:  # liste değişmediyse tekrar basma
@@ -602,6 +667,12 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
 
             bekle = a.aralik * random.uniform(0.7, 1.3)
             log(f"😴 {bekle:.0f} sn sonra tekrar (tur {tur})")
+            saat = datetime.now().strftime("%H:%M:%S")
+            if bulunan:
+                await durum(page, f"YER VAR! ({saat}, tur {tur})\n" + "\n".join(bulunan[:4]), "#1a9c3a", bekle)
+            else:
+                await durum(page, f"Son kontrol {saat} · tur {tur} · " + (" | ".join(ozetler) or "hata"),
+                            "#2f7dd3" if ozetler else "#c0392b", bekle)
             await asyncio.sleep(bekle)
 
 
@@ -627,7 +698,10 @@ def main() -> None:
     p.add_argument("--ayar", type=Path, help="Soru sormadan bu JSON ayar dosyasıyla başla")
     p.add_argument("--hemen", action="store_true", help="Tarayıcı açılınca Enter beklemeden başla")
     p.add_argument("--zaman-asimi", type=int, default=600, help="Tek aramanın (captcha bekleme dahil) azami süresi, sn")
+    p.add_argument("--takilma", type=int, default=25,
+                   help="Captcha yokken bir arama bu kadar sn sürerse askıda say ve sayfayı yenile")
     p.add_argument("--profil", default=str(VERI_DIZIN / "profil"), help="Kalıcı tarayıcı profili klasörü")
+    p.add_argument("--debug-port", type=int, default=0, help="Hata ayıklama için CDP portu (yalnız localhost)")
     p.add_argument("--tarayici", help="Tarayıcı çalıştırılabilir dosyası")
     args = p.parse_args()
 
