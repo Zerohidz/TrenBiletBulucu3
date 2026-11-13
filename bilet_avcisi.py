@@ -925,7 +925,12 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
             ozetler: list[str] = []
             adaylar: list[tuple[Bacak, dict, str]] = []
             # Kullanıcı sekmeyi ya da tüm pencereyi kapatmış olabilir: nöbet ölmesin.
-            if page.is_closed():
+            try:
+                await page.evaluate("1")
+                canli = True
+            except Exception:  # noqa: BLE001
+                canli = False
+            if not canli or page.is_closed():
                 try:
                     page = await ctx.new_page()
                     log("🆕 Botun sekmesi kapatılmış, yeni sekme açıldı.")
@@ -938,7 +943,10 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                     ctx, page = await tarayici_ac(pw, args)
                 await siteyi_hazirla(page)
             if a.otomatik_tut and a.yolcu == 1:
-                await listede_bekle()
+                try:
+                    await listede_bekle()
+                except Exception as e:  # noqa: BLE001  (sekme bu arada kapandıysa sonraki tur toparlar)
+                    log(f"   sefer listesi hazırlanamadı: {str(e).splitlines()[0]}")
             for b in bacaklar:
                 await durum(page, f"🔄 Tur {tur} aranıyor... (önceki: {son_ozet})", "#2f7dd3")
                 try:
