@@ -1,0 +1,657 @@
+"""
+TCDD Bilet Avcısı (3. nesil)
+
+Mantık eskisiyle aynı: gerçek bir tarayıcı açılır, TCDD sitesinde arama yapılır,
+aralıklarla tekrarlanır, istenen vagonda yer çıkınca alarm verilir.
+
+Farkı: form doldurup kart kart DOM tıklamak yerine, sitenin kendi Vuex store'undaki
+`loadTrainList` action'ı sayfanın içinden çağrılır. Böylece:
+  - İstek sitenin kendi axios'undan gider; captcha-token / captcha-session /
+    oturum header'larını site kendisi ekler (CORS ve token derdi yok).
+  - Sonuç JSON olarak gelir; kırılgan CSS seçicilere bağımlılık yok.
+
+Captcha (Cloudflare Turnstile) bot tarafından çözülmez. Çıkarsa sesli/masaüstü uyarı
+verilir; tarayıcıda kutucuğu sen işaretlersin. Site başarılı bir doğrulamadan sonra
+10 dakika token istemez; gerçek tarayıcı + kalıcı profilde sonraki doğrulamalar çoğu
+zaman görünmeden geçer.
+
+Linux / Windows / macOS'ta çalışır. Windows'ta yüklü gelen Edge kullanılır.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import random
+import shutil
+import smtplib
+import subprocess
+import sys
+import threading
+import unicodedata
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from email.mime.text import MIMEText
+from pathlib import Path
+
+from playwright.async_api import BrowserContext, Page, async_playwright
+
+# --------------------------------------------------------------------------- ortam
+
+SITE = "https://ebilet.tcddtasimacilik.gov.tr/"
+PAIRS_URL = "https://cdn-api-prod-ytp.tcddtasimacilik.gov.tr/datas/station-pairs-INTERNET.json?environment=dev&userId=1"
+# Türkiye 2016'dan beri sabit UTC+3. ZoneInfo kullanılmıyor: Windows'ta tz veritabanı yok.
+TZ = timezone(timedelta(hours=3), "TRT")
+
+WINDOWS = sys.platform == "win32"
+FROZEN = getattr(sys, "frozen", False)
+# Exe içine gömülü dosyalar (_MEIPASS) ile kullanıcı verisinin yeri ayrı tutulur.
+KAYNAK_DIZIN = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+if FROZEN and WINDOWS:
+    VERI_DIZIN = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "BiletAvcisi"
+elif FROZEN:
+    VERI_DIZIN = Path(sys.executable).resolve().parent
+else:
+    VERI_DIZIN = Path(__file__).resolve().parent
+VERI_DIZIN.mkdir(parents=True, exist_ok=True)
+
+ALARM = KAYNAK_DIZIN / "alarm.mp3"
+GOMULU_ISTASYONLAR = KAYNAK_DIZIN / "istasyonlar.json"
+ISTASYON_ONBELLEK = VERI_DIZIN / "istasyonlar_guncel.json"
+AYAR_DOSYASI = VERI_DIZIN / "son_arama.json"
+
+# (görünen ad, API'deki sınıf adının normalize hali)
+VAGONLAR = [
+    ("Ekonomi", "EKONOMI"),
+    ("Business", "BUSINESS"),
+    ("Loca", "LOCA"),
+    ("Yataklı", "YATAKLI"),
+    ("Örtülü kuşet", "KUSET"),
+    ("Tekerlekli sandalye", "TEKERLEKLI SANDALYE"),
+]
+SAAT_SECENEKLERI = [
+    ("Tüm gün", None),
+    ("Sabah (05:00–12:00)", "05:00-12:00"),
+    ("Öğle (12:00–17:00)", "12:00-17:00"),
+    ("Akşam (17:00–23:59)", "17:00-23:59"),
+    ("Gece (00:00–05:00)", "00:00-05:00"),
+]
+GUNLER = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+
+# --------------------------------------------------------------------------- yardımcılar
+
+
+def norm(s: str) -> str:
+    """Türkçe karakter ve büyük/küçük harf farkını yok sayan karşılaştırma anahtarı."""
+    s = s.replace("İ", "I").replace("ı", "i").upper()
+    s = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in s if not unicodedata.combining(c)).strip()
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def saat_araligi(s: str | None) -> tuple[int, int]:
+    if not s:
+        return 0, 24 * 60
+    a, b = s.split("-")
+    f = lambda t: int(t.split(":")[0]) * 60 + int(t.split(":")[1] if ":" in t else 0)
+    return f(a), f(b)
+
+
+def _windows_ses_cal(dosya: Path) -> None:
+    # Windows'ta ek program olmadan mp3 çalmanın yolu: WPF MediaPlayer (PowerShell'de hazır).
+    ps = (
+        "Add-Type -AssemblyName PresentationCore; $p = New-Object System.Windows.Media.MediaPlayer; "
+        f"$p.Open([uri]'{dosya}'); $p.Volume = 1; $p.Play(); Start-Sleep -Seconds 12"
+    )
+    subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _windows_mesaj(baslik: str, govde: str) -> None:
+    import ctypes
+    # MB_ICONWARNING | MB_SYSTEMMODAL | MB_SETFOREGROUND: her pencerenin üstünde açılır
+    threading.Thread(target=lambda: ctypes.windll.user32.MessageBoxW(0, govde, baslik, 0x30 | 0x1000 | 0x10000),
+                     daemon=True).start()
+
+
+def bildir(baslik: str, govde: str, ses: bool = True) -> None:
+    try:
+        if WINDOWS:
+            if ses and ALARM.exists():
+                _windows_ses_cal(ALARM)
+            _windows_mesaj(baslik, govde)
+            return
+        if shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", "-u", "critical", "-a", "Bilet Avcısı", baslik, govde])
+        elif shutil.which("osascript"):
+            subprocess.Popen(["osascript", "-e", f'display notification "{govde}" with title "{baslik}"'])
+        if ses and ALARM.exists():
+            for oynatici in (["mpv", "--no-video", "--really-quiet"], ["paplay"], ["afplay"],
+                             ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]):
+                if shutil.which(oynatici[0]):
+                    subprocess.Popen([*oynatici, str(ALARM)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
+        print("\a", end="", flush=True)
+    except Exception as e:  # noqa: BLE001  (bildirim yüzünden nöbet durmasın)
+        log(f"⚠️ Bildirim gösterilemedi: {e}")
+
+
+def mail_at(konu: str, govde: str) -> None:
+    """SMTP bilgileri ortam değişkenlerinden okunur; kod içine şifre yazılmaz."""
+    user, pw, to = os.getenv("SMTP_USER"), os.getenv("SMTP_PASS"), os.getenv("MAIL_TO")
+    if not (user and pw and to):
+        return
+    host = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    msg = MIMEText(govde, "plain", "utf-8")
+    msg["Subject"], msg["From"], msg["To"] = konu, user, to
+    try:
+        with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587")), timeout=20) as s:
+            s.starttls()
+            s.login(user, pw)
+            s.send_message(msg)
+        log(f"📧 Mail gönderildi: {to}")
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠️ Mail gönderilemedi: {e}")
+
+
+# --------------------------------------------------------------------------- istasyonlar
+
+
+def istasyonlari_yukle() -> list[dict]:
+    """Önce güncel listeyi indirir, olmazsa son indirileni, o da yoksa exe'ye gömülü olanı kullanır."""
+    try:
+        req = urllib.request.Request(PAIRS_URL, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            ham = json.load(r)
+        liste = sorted(({"id": x["id"], "name": x["name"], "pairs": x.get("pairs") or []}
+                        for x in ham if x.get("domestic", True)), key=lambda x: x["name"])
+        if liste:
+            ISTASYON_ONBELLEK.write_text(json.dumps(liste, ensure_ascii=False), encoding="utf-8")
+            return liste
+    except Exception:  # noqa: BLE001
+        pass
+    for f in (ISTASYON_ONBELLEK, GOMULU_ISTASYONLAR):
+        if f.exists():
+            return json.loads(f.read_text(encoding="utf-8"))
+    raise RuntimeError("İstasyon listesi alınamadı.")
+
+
+def istasyon_coz(ad: str, istasyonlar: list[dict]) -> dict:
+    n = norm(ad)
+    tam = [s for s in istasyonlar if norm(s["name"]) == n]
+    if tam:
+        return tam[0]
+    for kural in (lambda s: norm(s["name"]).startswith(n), lambda s: n in norm(s["name"])):
+        aday = [s for s in istasyonlar if kural(s)]
+        if len(aday) == 1:
+            return aday[0]
+        if len(aday) > 1:
+            raise ValueError("Birden fazla istasyon uyuyor: " + ", ".join(s["name"] for s in aday[:6]))
+    raise ValueError(f"'{ad}' adında istasyon yok")
+
+
+# --------------------------------------------------------------------------- ayarlar
+
+
+@dataclass
+class Ayarlar:
+    nereden: str
+    nereye: str
+    gidis: str                      # GG.AA.YYYY
+    donus: str | None = None
+    saat: str | None = None         # "06:00-12:00" ya da None (tüm gün)
+    donus_saat: str | None = None
+    vagonlar: list[str] = field(default_factory=lambda: ["EKONOMI"])
+    yolcu: int = 1
+    aralik: float = 30
+    bulunca_dur: bool = False
+
+    def ozet(self) -> str:
+        s = f"{self.nereden} → {self.nereye} | gidiş {self.gidis} {self.saat or 'tüm gün'}"
+        if self.donus:
+            s += f" | dönüş {self.donus} {self.donus_saat or 'tüm gün'}"
+        ad = {k: g for g, k in VAGONLAR}
+        return s + f" | {', '.join(ad.get(v, v) for v in self.vagonlar)} | {self.yolcu} kişi"
+
+    def kaydet(self) -> None:
+        AYAR_DOSYASI.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def yukle(cls, yol: Path) -> Ayarlar | None:
+        try:
+            return cls(**json.loads(yol.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001
+            return None
+
+
+# --------------------------------------------------------------------------- TUI
+
+
+def tui(istasyonlar: list[dict]) -> Ayarlar | None:
+    import questionary
+    from prompt_toolkit.completion import Completer, Completion
+    from questionary import Choice, Style
+
+    stil = Style([("qmark", "fg:#e4002b bold"), ("question", "bold"), ("answer", "fg:#2f7dd3 bold"),
+                  ("pointer", "fg:#e4002b bold"), ("highlighted", "fg:#e4002b bold"),
+                  ("selected", "fg:#2f7dd3"), ("instruction", "fg:#888888")])
+
+    class IstasyonTamamla(Completer):
+        """Türkçe karakterden bağımsız, kelimenin ortasında da eşleşen tamamlayıcı ('sogut' → SÖĞÜTLÜÇEŞME)."""
+        def __init__(self, liste):
+            self.liste = liste
+
+        def get_completions(self, document, complete_event):
+            n = norm(document.text_before_cursor)
+            bas = [s for s in self.liste if norm(s["name"]).startswith(n)]
+            orta = [s for s in self.liste if n in norm(s["name"]) and s not in bas]
+            for s in (bas + orta)[:40]:
+                yield Completion(s["name"], start_position=-len(document.text_before_cursor))
+
+    def istasyon_sor(soru: str, liste: list[dict], varsayilan: str = "") -> dict | None:
+        def dogrula(t: str):
+            try:
+                istasyon_coz(t, liste)
+                return True
+            except ValueError as e:
+                return str(e)
+        cevap = questionary.autocomplete(
+            f"{soru} (yaz, Tab/oklarla seç)", choices=[s["name"] for s in liste],
+            completer=IstasyonTamamla(liste), default=varsayilan, validate=dogrula, style=stil).ask()
+        return None if cevap is None else istasyon_coz(cevap, liste)
+
+    def tarih_sor(soru: str, baslangic: date) -> str | None:
+        bugun = date.today()
+        secenekler = []
+        for i in range(60):
+            g = baslangic + timedelta(days=i)
+            ek = " (bugün)" if g == bugun else " (yarın)" if g == bugun + timedelta(days=1) else ""
+            secenekler.append(Choice(f"{g:%d.%m.%Y}  {GUNLER[g.weekday()]}{ek}", value=g.strftime("%d.%m.%Y")))
+        return questionary.select(soru, choices=secenekler, style=stil,
+                                  instruction="(oklarla gez, Enter)").ask()
+
+    def saat_sor(soru: str) -> tuple[bool, str | None]:
+        secenekler = [Choice(ad, value=("hazir", d)) for ad, d in SAAT_SECENEKLERI]
+        secenekler.append(Choice("Özel aralık yaz...", value=("ozel", None)))
+        c = questionary.select(soru, choices=secenekler, style=stil).ask()
+        if c is None:
+            return False, None
+        if c[0] == "hazir":
+            return True, c[1]
+
+        def dogrula(t: str):
+            try:
+                a, b = saat_araligi(t)
+                return True if 0 <= a <= b <= 24 * 60 else "Başlangıç bitişten küçük olmalı"
+            except Exception:  # noqa: BLE001
+                return "Biçim: SS:DD-SS:DD (örn. 07:30-10:00)"
+        t = questionary.text("Saat aralığı (SS:DD-SS:DD):", validate=dogrula, style=stil).ask()
+        return (t is not None), t
+
+    print("\n🚆  TCDD BİLET AVCISI\n")
+
+    onceki = Ayarlar.yukle(AYAR_DOSYASI)
+    if onceki:
+        c = questionary.select("Ne yapalım?", style=stil, choices=[
+            Choice(f"Son aramayı tekrarla: {onceki.ozet()}", value="tekrar"),
+            Choice("Yeni arama", value="yeni"),
+        ]).ask()
+        if c is None:
+            return None
+        if c == "tekrar":
+            if datetime.strptime(onceki.gidis, "%d.%m.%Y").date() >= date.today():
+                return onceki
+            print("  Son aramanın gidiş tarihi geçmiş, yeni arama açıyorum.\n")
+
+    nereden = istasyon_sor("Nereden?", istasyonlar, onceki.nereden if onceki else "")
+    if nereden is None:
+        return None
+    hedef_idler = set(nereden["pairs"])
+    hedefler = [s for s in istasyonlar if s["id"] in hedef_idler] or istasyonlar
+    nereye = istasyon_sor(f"Nereye? ({len(hedefler)} istasyona gidilebiliyor)", hedefler)
+    if nereye is None:
+        return None
+
+    tip = questionary.select("Yolculuk:", style=stil, choices=["Sadece gidiş", "Gidiş - dönüş"]).ask()
+    if tip is None:
+        return None
+
+    gidis = tarih_sor("Gidiş tarihi:", date.today())
+    if gidis is None:
+        return None
+    tamam, saat = saat_sor("Gidiş için kalkış saati:")
+    if not tamam:
+        return None
+
+    donus = donus_saat = None
+    if tip == "Gidiş - dönüş":
+        donus = tarih_sor("Dönüş tarihi:", datetime.strptime(gidis, "%d.%m.%Y").date())
+        if donus is None:
+            return None
+        tamam, donus_saat = saat_sor("Dönüş için kalkış saati:")
+        if not tamam:
+            return None
+
+    vagonlar = questionary.checkbox(
+        "Hangi vagonlar? (Boşluk ile işaretle, Enter ile onayla)", style=stil,
+        choices=[Choice(ad, value=k, checked=(k == "EKONOMI")) for ad, k in VAGONLAR],
+        validate=lambda s: True if s else "En az bir vagon seç").ask()
+    if vagonlar is None:
+        return None
+
+    yolcu = questionary.select("Kaç kişi?", style=stil,
+                               choices=[Choice(f"{i} kişi", value=i) for i in range(1, 7)]).ask()
+    if yolcu is None:
+        return None
+
+    aralik = questionary.select("Ne sıklıkla baksın?", style=stil, default=None, choices=[
+        Choice("15 saniyede bir", value=15), Choice("30 saniyede bir (önerilen)", value=30),
+        Choice("1 dakikada bir", value=60), Choice("2 dakikada bir", value=120),
+        Choice("5 dakikada bir", value=300)]).ask()
+    if aralik is None:
+        return None
+
+    dur = questionary.select("Yer bulununca:", style=stil, choices=[
+        Choice("Haber ver ve aramaya devam et", value=False),
+        Choice("Haber ver ve aramayı durdur", value=True)]).ask()
+    if dur is None:
+        return None
+
+    a = Ayarlar(nereden["name"], nereye["name"], gidis, donus, saat, donus_saat,
+                vagonlar, yolcu, aralik, dur)
+    print()
+    if not questionary.confirm(f"Başlansın mı?\n  {a.ozet()}\n ", default=True, style=stil).ask():
+        return None
+    a.kaydet()
+    return a
+
+
+# --------------------------------------------------------------------------- sayfa içi JS
+
+JS_STORE_BUL = """
+() => {
+  if (window.__tbbStore) return true;
+  const key = Object.keys(window).find(k => k.startsWith('webpackChunk'));
+  if (!key) return false;
+  let req;
+  window[key].push([[Symbol('tbb')], {}, r => { req = r; }]);
+  if (!req || !req.m) return false;
+  for (const id of Object.keys(req.m)) {
+    if (!req.m[id].toString().includes('getTmsServiceUrl')) continue;
+    let ex; try { ex = req(id); } catch (e) { continue; }
+    for (const k in ex) {
+      const v = ex[k];
+      if (v && v.getters && typeof v.dispatch === 'function' && 'getTmsServiceUrl' in v.getters) {
+        window.__tbbStore = v; return true;
+      }
+    }
+  }
+  return false;
+}
+"""
+
+# Ağır istasyon nesnelerini sayfada ayıklayıp sadece gerekeni Python'a yolluyoruz.
+JS_ARA = """
+async (body) => {
+  const r = await window.__tbbStore.dispatch('loadTrainList', body);
+  if (!r) return { ok: false, status: 0, msg: 'Ağ/CORS hatası (captcha doğrulanmamış olabilir)' };
+  if (!r.trainLegs) return { ok: false, status: r.status || 0, msg: JSON.stringify(r.data || r).slice(0, 300) };
+  const trenler = [];
+  for (const ta of (r.trainLegs[0]?.trainAvailabilities || [])) {
+    for (const t of (ta.trains || [])) {
+      const seg = t.segments || [];
+      if (!seg.length) continue;
+      trenler.push({
+        ad: t.commercialName || t.name, tip: t.type, no: t.number,
+        kalkis: seg[0].departureTime, varis: seg[seg.length - 1].arrivalTime,
+        siniflar: (t.cabinClassAvailabilities || []).map(c => ({
+          ad: c.cabinClass?.name || '?', bos: c.availabilityCount || 0,
+        })),
+      });
+    }
+  }
+  return { ok: true, trenler };
+}
+"""
+
+JS_CAPTCHA_ACIK = """
+() => { const o = document.querySelector('[data-captcha-overlay]'); return !!o && o.style.display !== 'none'; }
+"""
+
+# --------------------------------------------------------------------------- arama
+
+
+@dataclass
+class Bacak:
+    etiket: str
+    kalkis: dict
+    varis: dict
+    tarih: str  # GG.AA.YYYY
+    saat: tuple[int, int]
+
+    def govde(self, yolcu: int) -> dict:
+        g, a, y = self.tarih.split(".")
+        return {
+            "searchRoutes": [{
+                "departureStationId": self.kalkis["id"], "departureStationName": self.kalkis["name"],
+                "arrivalStationId": self.varis["id"], "arrivalStationName": self.varis["name"],
+                "departureDate": f"{int(g):02d}-{int(a):02d}-{y} 00:00:00",
+            }],
+            "passengerTypeCounts": [{"id": 0, "count": yolcu}],
+            "searchReservation": False,
+            "searchType": "DOMESTIC",
+            "blTrainTypes": ["TURISTIK_TREN"],
+        }
+
+
+def eslesen_yerler(tren: dict, vagonlar: list[str], yolcu: int, saat: tuple[int, int]) -> list[tuple[str, int]]:
+    kalkis = datetime.fromtimestamp(tren["kalkis"] / 1000, TZ)
+    dk = kalkis.hour * 60 + kalkis.minute
+    if not (saat[0] <= dk <= saat[1]):
+        return []
+    return [(c["ad"], c["bos"]) for c in tren["siniflar"]
+            if c["bos"] >= yolcu and any(v in norm(c["ad"]) for v in vagonlar)]
+
+
+async def tarayici_ac(pw, args) -> tuple[BrowserContext, Page]:
+    ortak = dict(
+        user_data_dir=str(Path(args.profil).resolve()),
+        headless=False,
+        no_viewport=True,
+        locale="tr-TR",
+        timezone_id="Europe/Istanbul",
+        args=["--disable-blink-features=AutomationControlled", "--start-maximized"],
+        ignore_default_args=["--enable-automation"],
+    )
+    # Sırayla dene. Windows'ta Edge her makinede yüklü gelir, ek indirme gerekmez.
+    adaylar: list[tuple[str, dict]] = []
+    if args.tarayici:
+        adaylar.append((args.tarayici, {"executable_path": args.tarayici}))
+    if WINDOWS:
+        adaylar += [("Microsoft Edge", {"channel": "msedge"}), ("Google Chrome", {"channel": "chrome"})]
+    else:
+        for p in ("/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/usr/bin/chromium",
+                  "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"):
+            if Path(p).exists():
+                adaylar.append((p, {"executable_path": p}))
+        adaylar += [("Google Chrome", {"channel": "chrome"}), ("Microsoft Edge", {"channel": "msedge"}),
+                    ("Playwright Chromium", {})]
+
+    hatalar = []
+    for ad, secenek in adaylar:
+        try:
+            ctx = await pw.chromium.launch_persistent_context(**ortak, **secenek)
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            log(f"🌐 Tarayıcı: {ad}")
+            return ctx, page
+        except Exception as e:  # noqa: BLE001
+            hatalar.append(f"{ad}: {str(e).splitlines()[0]}")
+    raise RuntimeError("Hiçbir tarayıcı açılamadı. Edge ya da Chrome kurulu olmalı.\n  " + "\n  ".join(hatalar))
+
+
+async def siteyi_hazirla(page: Page) -> None:
+    if not page.url.startswith(SITE):
+        await page.goto(SITE, wait_until="domcontentloaded")
+    for _ in range(30):
+        if await page.evaluate(JS_STORE_BUL):
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("Sitenin store'u bulunamadı. TCDD sitesi yapısını değiştirmiş olabilir.")
+
+
+async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int) -> dict:
+    """Aramayı başlatır; beklerken captcha çıkarsa kullanıcıyı uyarır."""
+    gorev = asyncio.create_task(page.evaluate(JS_ARA, bacak.govde(yolcu)))
+    uyarildi = False
+    bitis = asyncio.get_running_loop().time() + zaman_asimi
+    while not gorev.done():
+        if asyncio.get_running_loop().time() > bitis:
+            gorev.cancel()
+            return {"ok": False, "status": -1, "msg": "zaman aşımı"}
+        try:
+            acik = await page.evaluate(JS_CAPTCHA_ACIK)
+        except Exception:  # noqa: BLE001  (sayfa geçişi sırasında olabilir)
+            acik = False
+        if acik and not uyarildi:
+            uyarildi = True
+            log("🧩 CAPTCHA çıktı. Tarayıcıda kutucuğu işaretle, bekliyorum...")
+            bildir("Bilet Avcısı: doğrulama gerekiyor", "Tarayıcıda 'Gerçek kişi olduğunuzu doğrulayın' kutucuğunu işaretle.")
+            await page.bring_to_front()
+        await asyncio.wait({gorev}, timeout=2)
+    return gorev.result()
+
+
+async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
+    nereden, nereye = istasyon_coz(a.nereden, istasyonlar), istasyon_coz(a.nereye, istasyonlar)
+    bacaklar = [Bacak("GİDİŞ", nereden, nereye, a.gidis, saat_araligi(a.saat))]
+    if a.donus:
+        bacaklar.append(Bacak("DÖNÜŞ", nereye, nereden, a.donus, saat_araligi(a.donus_saat)))
+
+    async with async_playwright() as pw:
+        ctx, page = await tarayici_ac(pw, args)
+        await siteyi_hazirla(page)
+
+        if not args.hemen:
+            print("\n👉 Tarayıcı açıldı. İstersen üye girişi yap, doğrulama çıkarsa çöz.")
+            print("   Hazır olunca bu pencereye dönüp Enter'a bas (giriş zorunlu değil).")
+            await asyncio.get_running_loop().run_in_executor(None, input)
+            await siteyi_hazirla(page)
+
+        log(f"🚆 {a.ozet()}")
+        log("   Nöbet başladı. Kapatmak için bu pencereyi kapat ya da Ctrl+C.")
+
+        son_bildirilen: set = set()
+        art_arda_hata = 0
+        tur = 0
+        while True:
+            tur += 1
+            bulunan: list[str] = []
+            imza: set = set()
+            for b in bacaklar:
+                try:
+                    await siteyi_hazirla(page)
+                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi)
+                except Exception as e:  # noqa: BLE001
+                    sonuc = {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
+
+                if not sonuc["ok"]:
+                    art_arda_hata += 1
+                    log(f"⚠️ {b.etiket} arama hatası ({sonuc['status']}): {sonuc['msg']}")
+                    if art_arda_hata >= 3:
+                        log("🔄 Üst üste hata. Sayfa yenileniyor...")
+                        try:
+                            await page.goto(SITE, wait_until="domcontentloaded")
+                        except Exception as e:  # noqa: BLE001
+                            log(f"   yenileme başarısız: {e}")
+                        art_arda_hata = 0
+                    continue
+                art_arda_hata = 0
+
+                trenler = sonuc["trenler"]
+                uygun = 0
+                for t in trenler:
+                    yerler = eslesen_yerler(t, a.vagonlar, a.yolcu, b.saat)
+                    if not yerler:
+                        continue
+                    uygun += 1
+                    k = datetime.fromtimestamp(t["kalkis"] / 1000, TZ)
+                    v = datetime.fromtimestamp(t["varis"] / 1000, TZ)
+                    bulunan.append(f"{b.etiket} {b.tarih} {k:%H:%M}→{v:%H:%M} {t['ad']} ({t['tip']}) | "
+                                   + ", ".join(f"{ad}: {n} boş" for ad, n in yerler))
+                    imza |= {(b.etiket, b.tarih, t["no"], ad) for ad, _ in yerler}
+                log(f"🔎 {b.etiket}: {len(trenler)} sefer, {uygun} tanesinde istenen vagonda yer var")
+
+            if bulunan:
+                if imza != son_bildirilen:  # liste değişmediyse tekrar basma
+                    for s in bulunan:
+                        log(f"  ✅ {s}")
+                if imza - son_bildirilen:
+                    bildir("🎫 BİLET BULUNDU!", "\n".join(bulunan[:6]))
+                    mail_at("🎫 TCDD: bilet bulundu", "\n".join(bulunan) + f"\n\n{SITE}")
+                    await page.bring_to_front()
+                    if a.bulunca_dur:
+                        log("🛑 Bulundu, arama durdu. Tarayıcı açık; bileti alabilirsin. Bitince pencereyi kapat.")
+                        await asyncio.Event().wait()
+            son_bildirilen = imza  # yer kapanıp tekrar açılırsa yeniden bildirilir
+
+            bekle = a.aralik * random.uniform(0.7, 1.3)
+            log(f"😴 {bekle:.0f} sn sonra tekrar (tur {tur})")
+            await asyncio.sleep(bekle)
+
+
+# --------------------------------------------------------------------------- giriş
+
+
+def main() -> None:
+    # Eski Windows konsolu (cp1254) emojide patlamasın.
+    for akim in (sys.stdout, sys.stderr):
+        try:
+            akim.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+    if WINDOWS:
+        os.system("")  # ANSI renklerini aç
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW("Bilet Avcısı")
+        except Exception:  # noqa: BLE001
+            pass
+
+    p = argparse.ArgumentParser(description="TCDD bilet nöbetçisi. Argümansız açılırsa seçim ekranı gelir.")
+    p.add_argument("--ayar", type=Path, help="Soru sormadan bu JSON ayar dosyasıyla başla")
+    p.add_argument("--hemen", action="store_true", help="Tarayıcı açılınca Enter beklemeden başla")
+    p.add_argument("--zaman-asimi", type=int, default=600, help="Tek aramanın (captcha bekleme dahil) azami süresi, sn")
+    p.add_argument("--profil", default=str(VERI_DIZIN / "profil"), help="Kalıcı tarayıcı profili klasörü")
+    p.add_argument("--tarayici", help="Tarayıcı çalıştırılabilir dosyası")
+    args = p.parse_args()
+
+    try:
+        istasyonlar = istasyonlari_yukle()
+        if args.ayar:
+            ayar = Ayarlar.yukle(args.ayar)
+            if not ayar:
+                sys.exit(f"Ayar dosyası okunamadı: {args.ayar}")
+        else:
+            ayar = tui(istasyonlar)
+            if ayar is None:
+                print("Vazgeçildi.")
+                return
+        asyncio.run(calis(ayar, istasyonlar, args))
+    except KeyboardInterrupt:
+        log("👋 Kapatıldı.")
+    except Exception as e:  # noqa: BLE001
+        log(f"❌ Hata: {e}")
+        if FROZEN:  # çift tıklayıp açanın penceresi hatayı okumadan kapanmasın
+            input("\nKapatmak için Enter'a bas...")
+        else:
+            raise
+
+
+if __name__ == "__main__":
+    main()

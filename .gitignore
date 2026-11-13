@@ -1,0 +1,9 @@
+profil/
+.venv/
+__pycache__/
+.env
+build/
+dist/
+*.spec
+istasyonlar_guncel.json
+son_arama.json
