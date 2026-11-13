@@ -30,6 +30,7 @@ import smtplib
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -120,24 +121,40 @@ def _windows_mesaj(baslik: str, govde: str) -> None:
                      daemon=True).start()
 
 
-def bildir(baslik: str, govde: str, ses: bool = True) -> None:
+UYARI_SESI_LINUX = Path("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
+
+
+def bildir(baslik: str, govde: str, ses: str | None = "alarm") -> None:
+    """Masaüstü bildirimi + ses. ses: "alarm" (yalnız gerçek başarı), "uyari" (dikkat), None.
+
+    TBB_SESSIZ=1 ise hiçbir şey göstermez (testler kullanıcının masaüstünü rahatsız etmesin).
+    """
+    if os.getenv("TBB_SESSIZ"):
+        log(f"   (sessiz mod, bildirim yok: {baslik})")
+        return
     try:
         if WINDOWS:
-            if ses and ALARM.exists():
+            if ses == "alarm" and ALARM.exists():
                 _windows_ses_cal(ALARM)
+            elif ses == "uyari":
+                import winsound
+                winsound.MessageBeep(0x30)  # MB_ICONEXCLAMATION
             _windows_mesaj(baslik, govde)
             return
         if shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", "-u", "critical", "-a", "Bilet Avcısı", baslik, govde])
+            subprocess.Popen(["notify-send", "-u", "critical" if ses == "alarm" else "normal",
+                              "-a", "Bilet Avcısı", baslik, govde])
         elif shutil.which("osascript"):
             subprocess.Popen(["osascript", "-e", f'display notification "{govde}" with title "{baslik}"'])
-        if ses and ALARM.exists():
+        dosya = ALARM if ses == "alarm" else UYARI_SESI_LINUX if ses == "uyari" else None
+        if dosya and dosya.exists():
             for oynatici in (["mpv", "--no-video", "--really-quiet"], ["paplay"], ["afplay"],
                              ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]):
                 if shutil.which(oynatici[0]):
-                    subprocess.Popen([*oynatici, str(ALARM)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.Popen([*oynatici, str(dosya)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     return
-        print("\a", end="", flush=True)
+        if ses:
+            print("\a", end="", flush=True)
     except Exception as e:  # noqa: BLE001  (bildirim yüzünden nöbet durmasın)
         log(f"⚠️ Bildirim gösterilemedi: {e}")
 
@@ -537,6 +554,12 @@ async def tarayici_ac(pw, args) -> tuple[BrowserContext, Page]:
         adaylar.append((args.tarayici, {"executable_path": args.tarayici}))
     if WINDOWS:
         adaylar += [("Microsoft Edge", {"channel": "msedge"}), ("Google Chrome", {"channel": "chrome"})]
+        # Kanal araması tutmazsa bilinen kurulum yollarını doğrudan dene.
+        for kok in {os.getenv("PROGRAMFILES(X86)"), os.getenv("PROGRAMFILES"), os.getenv("LOCALAPPDATA")} - {None}:
+            for alt in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+                yol = Path(kok) / alt
+                if yol.exists():
+                    adaylar.append((str(yol), {"executable_path": str(yol)}))
     else:
         for p in ("/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/usr/bin/chromium",
                   "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"):
@@ -545,95 +568,164 @@ async def tarayici_ac(pw, args) -> tuple[BrowserContext, Page]:
         adaylar += [("Google Chrome", {"channel": "chrome"}), ("Microsoft Edge", {"channel": "msedge"}),
                     ("Playwright Chromium", {})]
 
-    hatalar = []
-    for ad, secenek in adaylar:
+    hatalar: list[str] = []
+    profil = Path(args.profil).resolve()
+    # Önce sandbox'lı dene (yoksa Playwright --no-sandbox ekler ve tarayıcı uyarı şeridi gösterir);
+    # sistem desteklemiyorsa sandbox'sız aç.
+    for (ad, secenek), sandbox in ((x, sb) for x in adaylar for sb in (True, False)):
         try:
-            ctx = await pw.chromium.launch_persistent_context(**ortak, **secenek)
+            ortak["user_data_dir"] = str(profil)
+            ctx = await pw.chromium.launch_persistent_context(**ortak, **secenek, chromium_sandbox=sandbox)
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             log(f"🌐 Tarayıcı: {ad}")
             return ctx, page
         except Exception as e:  # noqa: BLE001
-            hatalar.append(f"{ad}: {str(e).splitlines()[0]}")
-    raise RuntimeError("Hiçbir tarayıcı açılamadı. Edge ya da Chrome kurulu olmalı.\n  " + "\n  ".join(hatalar))
+            satirlar = [x.strip() for x in str(e).splitlines() if x.strip()]
+            hatalar.append(f"{ad} (sandbox={sandbox}): " + " | ".join(satirlar[:6]))
+            # Profil klasörü kilitliyse (bot zaten açık ya da önceki çalışma kilit bıraktı) yeni klasöre geç.
+            if any(k in str(e) for k in ("already in use", "ProcessSingleton", "lock")) and not profil.name.endswith("_2"):
+                profil = profil.with_name(profil.name + "_2")
+    rapor = VERI_DIZIN / "tarayici_hatasi.txt"
+    try:
+        rapor.write_text("\n\n".join(hatalar), encoding="utf-8")
+    except OSError:
+        rapor = None
+    bulunan = [ad for ad, _ in adaylar]
+    raise RuntimeError(
+        "Tarayıcı açılamadı. Bu, tarayıcının kurulu olmadığı anlamına gelmeyebilir; denenenler ve sebepleri:\n  "
+        + "\n  ".join(hatalar)
+        + (f"\nAyrıntılar şu dosyaya yazıldı: {rapor}" if rapor else "")
+        + f"\nDenenen tarayıcılar: {', '.join(bulunan)}")
+
+
+def _sure_ozet(sureler: list[tuple[str, float]]) -> str:
+    son = time.monotonic()
+    parca = []
+    for i, (ad, t) in enumerate(sureler):
+        bitis = sureler[i + 1][1] if i + 1 < len(sureler) else son
+        parca.append(f"{ad} {bitis - t:.1f}s")
+    return ", ".join(parca)
 
 
 async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet: str) -> str:
     """Sitenin kendi ekranından seferi açıp boş bir koltuğu seçer; site koltuğu 10 dk ayırır.
 
     Kullanıcının elle yaptığı adımların aynısı: arama → sefer kartı → sınıf → Seçin → Devam Et →
-    boş koltuk → cinsiyet. Başarılıysa koltuk bilgisini döndürür, olmazsa hata fırlatır.
+    boş koltuk → cinsiyet. Başarılıysa koltuk bilgisini döndürür; olmazsa hangi adımda kaldığını
+    söyleyen hata fırlatır ve o anın ekran görüntüsünü kaydeder.
     """
-    await page.goto(SITE, wait_until="domcontentloaded")
-    await page.wait_for_selector("#fromTrainInput", timeout=20000)
-    await page.wait_for_timeout(800)
-    for alan, onek, ist in (("#fromTrainInput", "gidis", bacak.kalkis), ("#toTrainInput", "donus", bacak.varis)):
-        await page.click(alan)
-        await page.type(alan, ist["name"][:12], delay=25)
-        await page.click(f"button#{onek}-{ist['id']}", timeout=8000)
+    adim = "başlangıç"
+    sureler: list[tuple[str, float]] = [(adim, time.monotonic())]
+    try:
+        adim = "ana sayfa"
+        sureler.append((adim, time.monotonic()))
+        await page.goto(SITE, wait_until="domcontentloaded")
+        await page.wait_for_selector("#fromTrainInput", timeout=20000)
+        for alan, onek, ist in (("#fromTrainInput", "gidis", bacak.kalkis), ("#toTrainInput", "donus", bacak.varis)):
+            adim = f"istasyon {ist['name']}"
+            sureler.append((adim, time.monotonic()))
+            await page.click(alan)
+            await page.type(alan, ist["name"][:12], delay=10)
+            await page.click(f"button#{onek}-{ist['id']}", timeout=8000)
 
-    g, a, y = (int(x) for x in bacak.tarih.split("."))
-    gun_id = f"{g:02d} {a:02d} {y}"
-    await page.click(".datePickerInput.departureDate")
-    await page.wait_for_timeout(500)
-    for _ in range(4):
-        hucre = page.locator(f"span[id='{gun_id}']").first
-        if await hucre.count() and await hucre.is_visible():
-            await hucre.click()
-            break
-        await page.locator("th.next.available").first.click()
-        await page.wait_for_timeout(400)
-    else:
-        raise RuntimeError(f"takvimde {gun_id} bulunamadı")
-    await page.keyboard.press("Escape")
-    # Site, yolcu menüsü bir kez açılıp uygulanmadan aramayı başlatmıyor.
-    await page.locator("[selenium-test=passenger]").click()
-    await page.wait_for_timeout(300)
-    await page.locator("[selenium-test=passenger-btn]").click()
-    await page.wait_for_timeout(300)
-    await page.locator("#searchSeferButton").click()
-    await page.wait_for_selector("#gidis0", timeout=30000)
-    await page.wait_for_timeout(800)
+        adim = "takvim"
 
-    saat = datetime.fromtimestamp(tren["kalkis"] / 1000, TZ).strftime("%H:%M")
-    kartlar = page.locator("div[id^=gidis]").filter(has_text=str(tren["no"])).filter(has_text=saat)
-    if not await kartlar.count():
-        raise RuntimeError(f"{saat} {tren['no']} seferi listede yok")
-    kart = kartlar.first
-    kart_id = await kart.get_attribute("id")
-    await kart.locator(".priceArea").first.click()
-    await page.wait_for_timeout(800)
-    await kart.locator(".btnTicketType:not(.disabled)", has_text=sinif).first.click(timeout=5000)
-    await page.wait_for_timeout(400)
-    await kart.locator(f"[selenium-test=btn-{kart_id}]").click()
-    await page.wait_for_timeout(800)
-    await page.locator("button.btnContinue").click()
-    await page.wait_for_selector(".seatMapClick[role=button]", timeout=25000)
-    await page.wait_for_timeout(1000)
-
-    sinif_n = norm(sinif)
-    vagonlar = page.locator("button.btnWagon")
-    for i in range(await vagonlar.count()):
-        vg = vagonlar.nth(i)
-        metin = norm(await vg.inner_text())
-        if sinif_n not in metin or " 0 BOS" in f" {metin}":
-            continue
-        await vg.click()
-        await page.wait_for_timeout(1200)
-        bos = page.locator(".seatMapClick[role=button][aria-label*=', boş,']")
-        for j in range(min(await bos.count(), 6)):
-            koltuk = bos.nth(j)
-            etiket = await koltuk.get_attribute("aria-label") or ""
-            if sinif_n not in norm(etiket):
-                continue
-            no = etiket.split(" ")[0]
-            await koltuk.click()
-            await page.locator(f".wagonGenderPopover button.popoverBtn:has(img[alt={cinsiyet}])").click(timeout=5000)
+        sureler.append((adim, time.monotonic()))
+        g, a, y = (int(x) for x in bacak.tarih.split("."))
+        gun_id = f"{g:02d} {a:02d} {y}"
+        await page.click(".datePickerInput.departureDate")
+        for _ in range(4):
+            hucre = page.locator(f"span[id='{gun_id}']").first
             try:
-                await page.wait_for_selector(f".seatMapClick[aria-label^='{no} '][aria-label*='sizin için seçildi']", timeout=8000)
-            except Exception:  # noqa: BLE001  (o koltuk bu arada kapıldı, sıradakini dene)
+                await hucre.wait_for(state="visible", timeout=1500)
+                await hucre.click()
+                break
+            except Exception:  # noqa: BLE001
+                await page.locator("th.next.available").first.click()
+        else:
+            raise RuntimeError(f"takvimde {gun_id} yok")
+        await page.keyboard.press("Escape")
+        adim = "yolcu menüsü"
+        sureler.append((adim, time.monotonic()))
+        # Site, yolcu menüsü bir kez açılıp uygulanmadan aramayı başlatmıyor.
+        await page.locator("[selenium-test=passenger]").click()
+        await page.locator("[selenium-test=passenger-btn]").click()
+        adim = "sefer ara"
+        sureler.append((adim, time.monotonic()))
+        await page.locator("#searchSeferButton").click()
+        await page.wait_for_selector("#gidis0", timeout=30000)
+
+        adim = "sefer kartı"
+
+        sureler.append((adim, time.monotonic()))
+        saat = datetime.fromtimestamp(tren["kalkis"] / 1000, TZ).strftime("%H:%M")
+        kartlar = page.locator("div[id^=gidis]").filter(has_text=str(tren["no"])).filter(has_text=saat)
+        await kartlar.first.wait_for(timeout=8000)
+        kart = kartlar.first
+        kart_id = await kart.get_attribute("id")
+        await kart.locator(".priceArea").first.click()
+        adim = f"sınıf düğmesi {sinif}"
+        sureler.append((adim, time.monotonic()))
+        sinif_btn = kart.locator(".btnTicketType", has_text=sinif).first
+        await sinif_btn.wait_for(timeout=8000)
+        if "disabled" in (await sinif_btn.get_attribute("class") or ""):
+            durumlar = await kart.locator(".btnTicketType").all_inner_texts()
+            raise RuntimeError("sitede sınıf DOLU görünüyor: " + " / ".join(" ".join(d.split())[:40] for d in durumlar))
+        await sinif_btn.click()
+        adim = "Seçin"
+        sureler.append((adim, time.monotonic()))
+        await kart.locator(f"[selenium-test=btn-{kart_id}]").click()
+        adim = "Devam Et"
+        sureler.append((adim, time.monotonic()))
+        await page.locator("button.btnContinue").click()
+        adim = "koltuk haritası"
+        sureler.append((adim, time.monotonic()))
+        await page.wait_for_selector(".seatMapClick[role=button]", timeout=25000)
+
+        sinif_n = norm(sinif)
+        vagonlar = page.locator("button.btnWagon")
+        for i in range(await vagonlar.count()):
+            vg = vagonlar.nth(i)
+            metin = norm(await vg.inner_text())
+            if sinif_n not in metin or " 0 BOS" in f" {metin}":
                 continue
-            return f"{bacak.tarih} {saat} {tren['ad']} · {metin.split()[0].rstrip('.')}. vagon · koltuk {no} ({cinsiyet})"
-    raise RuntimeError("uygun boş koltuk tıklanamadı (kapılmış olabilir)")
+            adim = f"vagon {metin.split()[0]}"
+            sureler.append((adim, time.monotonic()))
+            await vg.click()
+            bos = page.locator(".seatMapClick[role=button][aria-label*=', boş,']")
+            try:
+                await bos.first.wait_for(timeout=4000)
+            except Exception:  # noqa: BLE001
+                continue
+            for j in range(min(await bos.count(), 6)):
+                koltuk = bos.nth(j)
+                etiket = await koltuk.get_attribute("aria-label") or ""
+                if sinif_n not in norm(etiket):
+                    continue
+                no = etiket.split(" ")[0]
+                adim = f"koltuk {no}"
+                sureler.append((adim, time.monotonic()))
+                await koltuk.click()
+                adim = f"cinsiyet ({no})"
+                sureler.append((adim, time.monotonic()))
+                await page.locator(f".wagonGenderPopover button.popoverBtn:has(img[alt={cinsiyet}])").click(timeout=5000)
+                try:
+                    await page.wait_for_selector(f".seatMapClick[aria-label^='{no} '][aria-label*='sizin için seçildi']", timeout=8000)
+                except Exception:  # noqa: BLE001  (o koltuk bu arada kapıldı, sıradakini dene)
+                    continue
+                log("   ⏱ " + _sure_ozet(sureler))
+                return f"{bacak.tarih} {saat} {tren['ad']} · {metin.split()[0].rstrip('.')}. vagon · koltuk {no} ({cinsiyet})"
+        adim = "boş koltuk"
+        sureler.append((adim, time.monotonic()))
+        raise RuntimeError("haritada tıklanabilir boş koltuk kalmadı (kapılmış olabilir)")
+    except Exception as e:
+        dosya = VERI_DIZIN / f"tutma_hatasi_{datetime.now():%H%M%S}.png"
+        try:
+            await page.screenshot(path=str(dosya))
+        except Exception:  # noqa: BLE001
+            dosya = None
+        raise RuntimeError(f"[{adim}] {str(e).splitlines()[0]}" + (f" (ekran: {dosya})" if dosya else "")
+                           + " | süreler: " + _sure_ozet(sureler)) from e
 
 
 async def siteyi_hazirla(page: Page) -> None:
@@ -654,11 +746,12 @@ async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: i
     """
     gorev = asyncio.create_task(page.evaluate(JS_ARA, bacak.govde(yolcu)))
     uyarildi = False
+    captcha_basi: float | None = None  # kutu ne zamandan beri açık
     loop = asyncio.get_running_loop()
     baslangic = loop.time()
     while not gorev.done():
         gecen = loop.time() - baslangic
-        if gecen > zaman_asimi or (not uyarildi and gecen > takilma):
+        if gecen > zaman_asimi or (not uyarildi and captcha_basi is None and gecen > takilma):
             gorev.cancel()
             try:
                 teshis = await page.evaluate(JS_TESHIS)
@@ -670,11 +763,14 @@ async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: i
             acik = await page.evaluate(JS_CAPTCHA_ACIK)
         except Exception:  # noqa: BLE001  (sayfa geçişi sırasında olabilir)
             acik = False
-        if acik and not uyarildi:
+        captcha_basi = (captcha_basi or loop.time()) if acik else None
+        # Turnstile çoğu zaman kutuyu bir an açıp kendi kendine geçer; kullanıcıyı boşuna çağırma.
+        if acik and not uyarildi and loop.time() - captcha_basi >= 6:
             uyarildi = True
             log("🧩 CAPTCHA çıktı. Tarayıcıda kutucuğu işaretle, bekliyorum...")
             await durum(page, "Doğrulama gerekiyor: kutucuğu işaretle", "#e67e22")
-            bildir("Bilet Avcısı: doğrulama gerekiyor", "Tarayıcıda 'Gerçek kişi olduğunuzu doğrulayın' kutucuğunu işaretle.")
+            bildir("Bilet Avcısı: doğrulama gerekiyor (bilet DEĞİL)",
+                   "Tarayıcıda 'Gerçek kişi olduğunuzu doğrulayın' kutucuğunu işaretle.", ses="uyari")
             await page.bring_to_front()
         await asyncio.wait({gorev}, timeout=2)
     return gorev.result()
@@ -700,6 +796,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
         log("   Nöbet başladı. Kapatmak için bu pencereyi kapat ya da Ctrl+C.")
 
         son_bildirilen: set = set()
+        son_ozet = "henüz yok"
         art_arda_hata = 0
         tur = 0
         while True:
@@ -722,7 +819,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                     ctx, page = await tarayici_ac(pw, args)
                 await siteyi_hazirla(page)
             for b in bacaklar:
-                await durum(page, f"Tur {tur}: {b.etiket} aranıyor...", "#555")
+                await durum(page, f"🔄 Tur {tur} aranıyor... (önceki: {son_ozet})", "#2f7dd3")
                 try:
                     await siteyi_hazirla(page)
                     sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma)
@@ -766,7 +863,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                         log(f"  ✅ {s}")
                 if a.otomatik_tut and a.yolcu == 1 and adaylar:
                     await page.bring_to_front()
-                    bildir("🎫 YER BULUNDU, tutuluyor...", "\n".join(bulunan[:3]))
+
                     for b, t, sinif in adaylar:
                         await durum(page, f"YER BULUNDU! Koltuk tutuluyor: {b.tarih} {t['ad']}", "#1a9c3a")
                         log(f"🪑 Koltuk tutuluyor: {b.etiket} {t['ad']} {sinif}...")
@@ -785,6 +882,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                         log("🛑 Bot durdu, sayfaya dokunmuyor. Ödemeyi bitirince pencereyi kapatabilirsin.")
                         await asyncio.Event().wait()
                     log("   Hiçbir koltuk tutulamadı, aramaya dönülüyor.")
+                    bildir("Yer çıktı ama TUTAMADIM", "Hızlıysan elle dene:\n" + "\n".join(bulunan[:3]), ses="uyari")
                     try:
                         await page.goto(SITE, wait_until="domcontentloaded")
                     except Exception:  # noqa: BLE001
@@ -805,7 +903,9 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
             if bulunan:
                 await durum(page, f"YER VAR! ({saat}, tur {tur})\n" + "\n".join(bulunan[:4]), "#1a9c3a", bekle)
             else:
-                await durum(page, f"Son kontrol {saat} · tur {tur} · " + (" | ".join(ozetler) or "hata"),
+                son_ozet = f"{saat} · " + (" | ".join(ozetler) or "hata")
+                await durum(page, f"Son kontrol {saat} · tur {tur} · " + (" | ".join(ozetler) or "hata")
+                            + "\nBu sekme botun; siteyi kullanacaksan yeni sekme aç",
                             "#2f7dd3" if ozetler else "#c0392b", bekle)
             await asyncio.sleep(bekle)
 
