@@ -627,35 +627,36 @@ async def sefer_listesine_git(page: Page, bacak: Bacak) -> list[tuple[str, float
         for alan, onek, ist in (("#fromTrainInput", "gidis", bacak.kalkis), ("#toTrainInput", "donus", bacak.varis)):
             adim = f"istasyon {ist['name']}"
             sureler.append((adim, time.monotonic()))
-            await page.click(alan)
+            await page.locator(alan).dispatch_event("click")
+            await page.focus(alan)
             await page.type(alan, ist["name"][:12], delay=10)
-            await page.click(f"button#{onek}-{ist['id']}", timeout=8000)
+            await page.locator(f"button#{onek}-{ist['id']}").dispatch_event("click", timeout=8000)
 
         adim = "takvim"
 
         sureler.append((adim, time.monotonic()))
         g, a, y = (int(x) for x in bacak.tarih.split("."))
         gun_id = f"{g:02d} {a:02d} {y}"
-        await page.click(".datePickerInput.departureDate")
+        await page.locator(".datePickerInput.departureDate").dispatch_event("click")
         for _ in range(4):
             hucre = page.locator(f"span[id='{gun_id}']").first
             try:
                 await hucre.wait_for(state="visible", timeout=1500)
-                await hucre.click()
+                await hucre.dispatch_event("click")
                 break
             except Exception:  # noqa: BLE001
-                await page.locator("th.next.available").first.click()
+                await page.locator("th.next.available").first.dispatch_event("click")
         else:
             raise RuntimeError(f"takvimde {gun_id} yok")
         await page.keyboard.press("Escape")
         adim = "yolcu menüsü"
         sureler.append((adim, time.monotonic()))
         # Site, yolcu menüsü bir kez açılıp uygulanmadan aramayı başlatmıyor.
-        await page.locator("[selenium-test=passenger]").click()
-        await page.locator("[selenium-test=passenger-btn]").click()
+        await page.locator("[selenium-test=passenger]").dispatch_event("click")
+        await page.locator("[selenium-test=passenger-btn]").dispatch_event("click")
         adim = "sefer ara"
         sureler.append((adim, time.monotonic()))
-        await page.locator("#searchSeferButton").click()
+        await page.locator("#searchSeferButton").dispatch_event("click")
         await page.wait_for_selector("#gidis0", timeout=30000)
         await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
         await siteyi_hazirla(page)  # goto sayfayı yeniledi, store referansını yeniden bul
