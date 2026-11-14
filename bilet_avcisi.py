@@ -627,9 +627,10 @@ async def sefer_listesine_git(page: Page, bacak: Bacak) -> list[tuple[str, float
         for alan, onek, ist in (("#fromTrainInput", "gidis", bacak.kalkis), ("#toTrainInput", "donus", bacak.varis)):
             adim = f"istasyon {ist['name']}"
             sureler.append((adim, time.monotonic()))
+            # Klavye olayı yerine değeri doğrudan yaz: pencere arka plandayken (odak kullanıcıdayken)
+            # klavye girişi kutuya ulaşmıyor. fill() input olayını tetikler, site listeyi süzer.
             await page.locator(alan).dispatch_event("click")
-            await page.focus(alan)
-            await page.type(alan, ist["name"][:12], delay=10)
+            await page.locator(alan).fill(ist["name"][:12])
             await page.locator(f"button#{onek}-{ist['id']}").dispatch_event("click", timeout=8000)
 
         adim = "takvim"
