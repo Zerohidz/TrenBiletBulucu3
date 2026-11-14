@@ -1,6 +1,6 @@
 name: Derle ve yayınla
 
-# main'e gelen her değişiklikte Windows ve Linux sürümlerini derler, ikisini de gerçek tarayıcıyla
+# main'e gelen her değişiklikte Windows, Linux ve Mac (Apple Silicon + Intel) sürümlerini derler, hepsini gerçek tarayıcıyla
 # kısa bir nöbet çalıştırarak dener, geçerse biletbulucu.zerohidz.com'a yükler.
 #
 # Gereken repo secret'ları (Settings → Secrets and variables → Actions):
@@ -75,8 +75,40 @@ jobs:
           name: linux
           path: dist/BiletAvcisi-linux
 
+  mac:
+    # PyInstaller yalnız üzerinde çalıştığı mimariye derler: Apple Silicon ve Intel ayrı makinede.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-14, ad: mac-arm64, arch: arm64 }
+          - { runner: macos-15-intel, ad: mac-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --dev
+      - run: uv run --dev python build.py && mv dist/BiletAvcisi dist/BiletAvcisi-${{ matrix.ad }}
+      - name: Mimari kontrolü
+        run: file dist/BiletAvcisi-${{ matrix.ad }} | tee /dev/stderr | grep -q "${{ matrix.arch }}"
+      - name: Deneme (Chrome ile gerçek nöbet)
+        run: |
+          d=$(date -v+5d +%d.%m.%Y)
+          printf '{"nereden":"ANKARA GAR","nereye":"KONYA","gidis":"%s","vagonlar":["EKONOMI"],"yolcu":1,"aralik":10,"bulunca_dur":false,"otomatik_tut":false}' "$d" > test_ayar.json
+          TBB_SESSIZ=1 dist/BiletAvcisi-${{ matrix.ad }} --ayar test_ayar.json --hemen > out.log 2>&1 &
+          pid=$!; sleep 90; kill $pid 2>/dev/null || true; pkill -f "Google Chrome" || true
+          cat out.log
+          grep -q "Tarayıcı:" out.log || { echo "Tarayıcı açılamadı"; exit 1; }
+          grep -q "Nöbet başladı" out.log || { echo "Site/store hazırlanamadı"; exit 1; }
+          grep -qE "GİDİŞ: [0-9]+ sefer" out.log && echo "✔ Gerçek arama sonucu alındı" \
+            || echo "::warning::Arama sonucu gelmedi (veri merkezi IP'sine captcha çıkmış olabilir)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.ad }}
+          path: dist/BiletAvcisi-${{ matrix.ad }}
+
   yayinla:
-    needs: [windows, linux]
+    needs: [windows, linux, mac]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     env:
@@ -94,10 +126,13 @@ jobs:
           cp -r site/. out/
           cp art/windows/BiletAvcisi.exe out/indir/BiletAvcisi.exe
           cp art/linux/BiletAvcisi-linux out/indir/BiletAvcisi-linux
-          chmod 755 out/indir/BiletAvcisi-linux
+          cp art/mac-arm64/BiletAvcisi-mac-arm64 out/indir/BiletAvcisi-mac-arm64
+          cp art/mac-intel/BiletAvcisi-mac-intel out/indir/BiletAvcisi-mac-intel
+          chmod 755 out/indir/BiletAvcisi-linux out/indir/BiletAvcisi-mac-*
           dosya() { printf '{"dosya":"%s","boyut":%s,"sha256":"%s"}' "$1" "$(stat -c%s "out/indir/$1")" "$(sha256sum "out/indir/$1" | cut -d' ' -f1)"; }
-          printf '{"surum":"%s","tarih":"%s","commit":"%s","windows":%s,"linux":%s}\n' \
-            "$surum" "$(date -u +%FT%TZ)" "${GITHUB_SHA::7}" "$(dosya BiletAvcisi.exe)" "$(dosya BiletAvcisi-linux)" > out/surum.json
+          printf '{"surum":"%s","tarih":"%s","commit":"%s","windows":%s,"linux":%s,"mac_arm64":%s,"mac_intel":%s}\n' \
+            "$surum" "$(date -u +%FT%TZ)" "${GITHUB_SHA::7}" "$(dosya BiletAvcisi.exe)" "$(dosya BiletAvcisi-linux)" \
+            "$(dosya BiletAvcisi-mac-arm64)" "$(dosya BiletAvcisi-mac-intel)" > out/surum.json
           cat out/surum.json
       - name: Sunucuya yükle
         if: env.HOST != ''

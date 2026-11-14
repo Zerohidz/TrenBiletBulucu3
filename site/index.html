@@ -196,7 +196,7 @@
       <a class="btn" data-os="win" href="indir/BiletAvcisi.exe">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
         <span><span lang="en">Windows</span> için indir</span> <span class="size"></span></a>
-      <a class="alt-link" href="#peronlar">Linux sürümü</a>
+      <a class="alt-link" href="#peronlar">Mac ve Linux sürümleri</a>
     </div>
     <p class="meta" id="meta"></p>
   </div>
@@ -294,7 +294,7 @@
   <section class="platforms grain" id="peronlar" aria-labelledby="indir">
     <div class="wrap">
       <h2 id="indir">Peronlar</h2>
-      <p>İkisi de tek dosya. İndir, aç, kurulum yok.</p>
+      <p>Hepsi tek dosya. İndir, aç, kurulum yok.</p>
       <div class="boards">
         <div class="board">
           <span class="no" aria-hidden="true">1</span>
@@ -313,6 +313,24 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
             BiletAvcisi-linux <span class="size"></span></a>
           <div class="sha" data-sha="lin"></div>
+        </div>
+        <div class="board">
+          <span class="no" aria-hidden="true">3</span>
+          <h3 lang="en">Mac · Apple Silicon</h3>
+          <p class="sub">M1, M2, M3, M4 işlemcili Mac'ler. Chrome kurulu olmalı.</p>
+          <a class="btn" data-os="mac-arm" href="indir/BiletAvcisi-mac-arm64">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
+            BiletAvcisi-mac-arm64 <span class="size"></span></a>
+          <div class="sha" data-sha="mac-arm"></div>
+        </div>
+        <div class="board">
+          <span class="no" aria-hidden="true">4</span>
+          <h3 lang="en">Mac · Intel</h3>
+          <p class="sub">2020 ve öncesi Intel işlemcili Mac'ler. Chrome kurulu olmalı.</p>
+          <a class="btn" data-os="mac-intel" href="indir/BiletAvcisi-mac-intel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
+            BiletAvcisi-mac-intel <span class="size"></span></a>
+          <div class="sha" data-sha="mac-intel"></div>
         </div>
       </div>
     </div>
@@ -341,6 +359,12 @@
         <div>
           <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="6" width="24" height="20" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M9 13l4 3-4 3m7 0h6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"/></svg>
           <p><b>Linux'ta çalıştırma.</b> İndirdikten sonra <code>chmod +x BiletAvcisi-linux</code>, ardından <code>./BiletAvcisi-linux</code>.</p>
+        </div>
+        <div>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="6" width="24" height="20" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M9 13l4 3-4 3m7 0h6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"/></svg>
+          <p><b>Mac'te çalıştırma.</b> Program imzasız olduğu için macOS ilk açılışta engeller. Terminal'de indirdiğin klasörde:
+            <code>xattr -d com.apple.quarantine BiletAvcisi-mac-*</code>, <code>chmod +x BiletAvcisi-mac-*</code>, sonra <code>./BiletAvcisi-mac-arm64</code>
+            (Intel'de <code>-mac-intel</code>). Hangisi olduğunu Apple menüsü → Bu Mac Hakkında'daki “Çip/İşlemci” satırı söyler.</p>
         </div>
         <div>
           <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="7" width="24" height="18" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M4 12h24" stroke="currentColor" stroke-width="2.5"/><path d="M12 17l8 5m0-5l-8 5" stroke="currentColor" stroke-width="2.5"/></svg>
@@ -377,13 +401,14 @@
   fetch('surum.json', { cache: 'no-store' }).then(r => r.json()).then(s => {
     document.getElementById('meta').textContent =
       'Sürüm ' + s.surum + ' · ' + new Date(s.tarih).toLocaleString('tr-TR', { dateStyle: 'long', timeStyle: 'short' });
-    for (const [os, d] of [['win', s.windows], ['lin', s.linux]]) {
+    for (const [os, d] of [['win', s.windows], ['lin', s.linux], ['mac-arm', s.mac_arm64], ['mac-intel', s.mac_intel]]) {
       if (!d) continue;
       document.querySelectorAll('a[data-os="' + os + '"]').forEach(a => {
         a.href = 'indir/' + d.dosya;
         a.querySelector('.size').textContent = boyut(d.boyut);
       });
-      document.querySelector('[data-sha="' + os + '"]').textContent = 'SHA-256 ' + d.sha256;
+      const sha = document.querySelector('[data-sha="' + os + '"]');
+      if (sha) sha.textContent = 'SHA-256 ' + d.sha256;
     }
   }).catch(() => {});
 

@@ -48,12 +48,15 @@ PAIRS_URL = "https://cdn-api-prod-ytp.tcddtasimacilik.gov.tr/datas/station-pairs
 TZ = timezone(timedelta(hours=3), "TRT")
 
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)
 # Exe içine gömülü dosyalar (_MEIPASS) ile kullanıcı verisinin yeri ayrı tutulur.
 KAYNAK_DIZIN = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 if FROZEN and WINDOWS:
     VERI_DIZIN = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "BiletAvcisi"
-elif FROZEN:  # Linux/macOS tek dosya: indirilen klasöre değil kullanıcının veri klasörüne yaz
+elif FROZEN and MAC:
+    VERI_DIZIN = Path.home() / "Library" / "Application Support" / "BiletAvcisi"
+elif FROZEN:  # Linux tek dosya: indirilen klasöre değil kullanıcının veri klasörüne yaz
     VERI_DIZIN = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "BiletAvcisi"
 else:
     VERI_DIZIN = Path(__file__).resolve().parent
@@ -121,7 +124,7 @@ def _windows_mesaj(baslik: str, govde: str) -> None:
                      daemon=True).start()
 
 
-UYARI_SESI_LINUX = Path("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
+UYARI_SESI = Path("/System/Library/Sounds/Funk.aiff" if MAC else "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
 
 
 def bildir(baslik: str, govde: str, ses: str | None = "alarm") -> None:
@@ -145,8 +148,13 @@ def bildir(baslik: str, govde: str, ses: str | None = "alarm") -> None:
             subprocess.Popen(["notify-send", "-u", "critical" if ses == "alarm" else "normal",
                               "-a", "Bilet Avcısı", baslik, govde])
         elif shutil.which("osascript"):
-            subprocess.Popen(["osascript", "-e", f'display notification "{govde}" with title "{baslik}"'])
-        dosya = ALARM if ses == "alarm" else UYARI_SESI_LINUX if ses == "uyari" else None
+            guvenli = lambda t: t.replace("\\", "").replace('"', "'")  # AppleScript dizgisini bozmasın
+            subprocess.Popen(["osascript", "-e",
+                              f'display notification "{guvenli(govde)}" with title "{guvenli(baslik)}" sound name "Glass"'])
+            if ses == "alarm":  # bildirim köşede kaçabilir; Windows'taki gibi önde duran bir pencere de aç
+                subprocess.Popen(["osascript", "-e",
+                                  f'display alert "{guvenli(baslik)}" message "{guvenli(govde)}" as critical'])
+        dosya = ALARM if ses == "alarm" else UYARI_SESI if ses == "uyari" else None
         if dosya and dosya.exists():
             for oynatici in (["mpv", "--no-video", "--really-quiet"], ["paplay"], ["afplay"],
                              ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]):
