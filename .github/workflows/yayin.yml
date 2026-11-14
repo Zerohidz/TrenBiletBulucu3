@@ -116,7 +116,7 @@ jobs:
         run: |
           beklenen=$(sha256sum out/indir/BiletAvcisi.exe | cut -d' ' -f1)
           # DNS'ten bağımsız: isteği doğrudan sunucuya, doğru Host başlığıyla gönder.
-          c="curl -fsSL --resolve biletbulucu.zerohidz.com:80:$HOST"
-          gelen=$($c http://biletbulucu.zerohidz.com/indir/BiletAvcisi.exe | sha256sum | cut -d' ' -f1)
+          c="curl -fsSL --resolve biletbulucu.zerohidz.com:443:$HOST"
+          gelen=$($c https://biletbulucu.zerohidz.com/indir/BiletAvcisi.exe | sha256sum | cut -d' ' -f1)
           [ "$beklenen" = "$gelen" ] && echo "✔ Sitedeki exe yeni sürüm" || { echo "Sitedeki exe farklı"; exit 1; }
-          $c http://biletbulucu.zerohidz.com/surum.json
+          $c https://biletbulucu.zerohidz.com/surum.json
