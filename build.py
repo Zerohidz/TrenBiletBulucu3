@@ -23,4 +23,7 @@ PyInstaller.__main__.run([
     # sistemdeki Edge/Chrome kullanılır.
     "--collect-data=playwright",
     "--collect-submodules=questionary",
+    # CI'nın yazdığı sürüm bilgisi (yeni sürüm uyarısı için) ve HTTPS sertifika listesi.
+    "--hidden-import=_surum",
+    "--collect-data=certifi",
 ])

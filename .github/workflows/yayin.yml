@@ -26,6 +26,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --dev
+      - name: Sürüm bilgisini göm
+        shell: bash
+        run: |
+          v="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)+${GITHUB_RUN_NUMBER}"
+          printf 'SURUM = "%s"\nYAPI = %s\n' "$v" "$GITHUB_RUN_NUMBER" > _surum.py
+          cat _surum.py
       - run: uv run --dev python build.py
       - name: Deneme (Edge ile gerçek nöbet)
         shell: pwsh
@@ -59,6 +65,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --dev
+      - name: Sürüm bilgisini göm
+        shell: bash
+        run: |
+          v="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)+${GITHUB_RUN_NUMBER}"
+          printf 'SURUM = "%s"\nYAPI = %s\n' "$v" "$GITHUB_RUN_NUMBER" > _surum.py
+          cat _surum.py
       - run: uv run --dev python build.py && mv dist/BiletAvcisi dist/BiletAvcisi-linux
       - name: Deneme (Chrome ile gerçek nöbet)
         run: |
@@ -88,6 +100,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --dev
+      - name: Sürüm bilgisini göm
+        shell: bash
+        run: |
+          v="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)+${GITHUB_RUN_NUMBER}"
+          printf 'SURUM = "%s"\nYAPI = %s\n' "$v" "$GITHUB_RUN_NUMBER" > _surum.py
+          cat _surum.py
       - run: uv run --dev python build.py && mv dist/BiletAvcisi dist/BiletAvcisi-${{ matrix.ad }}
       - name: Mimari kontrolü
         run: file dist/BiletAvcisi-${{ matrix.ad }} | tee /dev/stderr | grep -q "${{ matrix.arch }}"
@@ -139,8 +157,8 @@ jobs:
           cp art/mac-intel/BiletAvcisi-mac-intel out/indir/BiletAvcisi-mac-intel
           chmod 755 out/indir/BiletAvcisi-linux out/indir/BiletAvcisi-mac-*
           dosya() { printf '{"dosya":"%s","boyut":%s,"sha256":"%s"}' "$1" "$(stat -c%s "out/indir/$1")" "$(sha256sum "out/indir/$1" | cut -d' ' -f1)"; }
-          printf '{"surum":"%s","tarih":"%s","commit":"%s","windows":%s,"linux":%s,"mac_arm64":%s,"mac_intel":%s}\n' \
-            "$surum" "$(date -u +%FT%TZ)" "${GITHUB_SHA::7}" "$(dosya BiletAvcisi.exe)" "$(dosya BiletAvcisi-linux)" \
+          printf '{"surum":"%s","yapi":%s,"tarih":"%s","commit":"%s","windows":%s,"linux":%s,"mac_arm64":%s,"mac_intel":%s}\n' \
+            "$surum" "$GITHUB_RUN_NUMBER" "$(date -u +%FT%TZ)" "${GITHUB_SHA::7}" "$(dosya BiletAvcisi.exe)" "$(dosya BiletAvcisi-linux)" \
             "$(dosya BiletAvcisi-mac-arm64)" "$(dosya BiletAvcisi-mac-intel)" > out/surum.json
           cat out/surum.json
       - name: Sunucuya yükle

@@ -27,6 +27,7 @@ import os
 import random
 import shutil
 import smtplib
+import ssl
 import subprocess
 import sys
 import threading
@@ -43,6 +44,19 @@ from playwright.async_api import BrowserContext, Page, async_playwright
 # --------------------------------------------------------------------------- ortam
 
 SITE = "https://ebilet.tcddtasimacilik.gov.tr/"
+INDIRME_SAYFASI = "https://biletbulucu.zerohidz.com"
+
+# CI derlerken _surum.py'yi yazar; kaynaktan çalışırken yoktur (geliştirme sürümü, kontrol yapılmaz).
+try:
+    from _surum import SURUM, YAPI  # type: ignore[import-not-found]
+except ImportError:
+    SURUM, YAPI = "geliştirme", 0
+
+try:  # Mac'teki gömülü Python sistem sertifikalarını bulamayabiliyor; certifi paketi her yerde aynı listeyi verir.
+    import certifi
+    SSL_BAGLAMI = ssl.create_default_context(cafile=certifi.where())
+except Exception:  # noqa: BLE001
+    SSL_BAGLAMI = ssl.create_default_context()
 PAIRS_URL = "https://cdn-api-prod-ytp.tcddtasimacilik.gov.tr/datas/station-pairs-INTERNET.json?environment=dev&userId=1"
 # Türkiye 2016'dan beri sabit UTC+3. ZoneInfo kullanılmıyor: Windows'ta tz veritabanı yok.
 TZ = timezone(timedelta(hours=3), "TRT")
@@ -192,7 +206,7 @@ def istasyonlari_yukle() -> list[dict]:
     """Önce güncel listeyi indirir, olmazsa son indirileni, o da yoksa exe'ye gömülü olanı kullanır."""
     try:
         req = urllib.request.Request(PAIRS_URL, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=10, context=SSL_BAGLAMI) as r:
             ham = json.load(r)
         liste = sorted(({"id": x["id"], "name": x["name"], "pairs": x.get("pairs") or []}
                         for x in ham if x.get("domestic", True)), key=lambda x: x["name"])
@@ -205,6 +219,23 @@ def istasyonlari_yukle() -> list[dict]:
         if f.exists():
             return json.loads(f.read_text(encoding="utf-8"))
     raise RuntimeError("İstasyon listesi alınamadı.")
+
+
+def yeni_surum() -> str | None:
+    """Sitede bu programdan yeni bir derleme varsa onun sürüm adını döndürür. Ağ hatası nöbeti etkilemez."""
+    if not YAPI:
+        return None
+    try:
+        req = urllib.request.Request(f"{INDIRME_SAYFASI}/surum.json", headers={"User-Agent": f"BiletAvcisi/{SURUM}"})
+        with urllib.request.urlopen(req, timeout=6, context=SSL_BAGLAMI) as r:
+            d = json.load(r)
+        return d.get("surum") if int(d.get("yapi") or 0) > YAPI else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def guncelleme_uyarisi(yeni: str) -> str:
+    return f"Yeni sürüm var: {yeni} (sendeki {SURUM}). İndir: {INDIRME_SAYFASI}"
 
 
 def istasyon_coz(ad: str, istasyonlar: list[dict]) -> dict:
@@ -940,11 +971,23 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
 
         son_bildirilen: set = set()
         son_ozet = "henüz yok"
+        guncelleme_kontrol: float | None = None  # son kontrolün zamanı (monotonic)
+        guncelleme_notu = ""           # durum şeridine eklenecek satır
+        bildirilen_surum: str | None = None
         art_arda_hata = 0
         tur = 0
         while True:
             tur += 1
             tur_basi = time.monotonic()
+            if YAPI and (guncelleme_kontrol is None or tur_basi - guncelleme_kontrol > 6 * 3600):
+                guncelleme_kontrol = tur_basi
+                yeni = await asyncio.to_thread(yeni_surum)
+                if yeni and yeni != bildirilen_surum:
+                    bildirilen_surum = yeni
+                    guncelleme_notu = "\n🆕 " + guncelleme_uyarisi(yeni)
+                    log(f"🆕 {guncelleme_uyarisi(yeni)}")
+                    log("   Nöbet bu sürümle devam ediyor; uygun bir anda kapatıp yenisini indir.")
+                    bildir("Bilet Avcısı: yeni sürüm var", guncelleme_uyarisi(yeni), ses=None)
             bulunan: list[str] = []
             imza: set = set()
             ozetler: list[str] = []
@@ -1058,7 +1101,8 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
             else:
                 son_ozet = f"{saat} · " + (" | ".join(ozetler) or "hata")
                 await durum(page, f"Son kontrol {saat} · tur {tur} · " + (" | ".join(ozetler) or "hata")
-                            + "\nBu sekme botun, sefer listesinde bekliyor; siteyi kullanacaksan yeni sekme aç",
+                            + "\nBu sekme botun, sefer listesinde bekliyor; siteyi kullanacaksan yeni sekme aç"
+                            + guncelleme_notu,
                             "#2f7dd3" if ozetler else "#c0392b", bekle)
             await asyncio.sleep(bekle)
 
@@ -1092,6 +1136,9 @@ def main() -> None:
     p.add_argument("--tarayici", help="Tarayıcı çalıştırılabilir dosyası")
     args = p.parse_args()
 
+    print(f"🚆 Bilet Avcısı {SURUM}")
+    if yeni := yeni_surum():
+        print("\n" + "═" * 70 + f"\n  🆕 {guncelleme_uyarisi(yeni)}\n" + "═" * 70 + "\n")
     try:
         istasyonlar = istasyonlari_yukle()
         if args.ayar:
