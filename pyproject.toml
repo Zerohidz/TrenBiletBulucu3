@@ -1,6 +1,6 @@
 [project]
 name = "tren-bilet-bulucu-3"
-version = "0.1.0"
+version = "1.0.0"
 description = "TCDD bilet nöbetçisi: Playwright + kalıcı profil, sitenin kendi API katmanı üzerinden arama"
 requires-python = ">=3.11"
 dependencies = [

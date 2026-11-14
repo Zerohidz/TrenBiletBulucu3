@@ -53,8 +53,8 @@ FROZEN = getattr(sys, "frozen", False)
 KAYNAK_DIZIN = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 if FROZEN and WINDOWS:
     VERI_DIZIN = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "BiletAvcisi"
-elif FROZEN:
-    VERI_DIZIN = Path(sys.executable).resolve().parent
+elif FROZEN:  # Linux/macOS tek dosya: indirilen klasöre değil kullanıcının veri klasörüne yaz
+    VERI_DIZIN = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "BiletAvcisi"
 else:
     VERI_DIZIN = Path(__file__).resolve().parent
 VERI_DIZIN.mkdir(parents=True, exist_ok=True)

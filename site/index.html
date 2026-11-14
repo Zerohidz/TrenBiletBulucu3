@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bilet Bulucu</title>
+<meta name="description" content="TCDD YHT bileti nöbetçisi: dolu seferde yer açılınca bulur ve koltuğu 10 dakikalığına senin için tutar.">
+<style>
+  :root {
+    --bg: #f6f4ef; --panel: #ffffff; --ink: #1c1d22; --muted: #5d6170; --line: #e3ded3;
+    --accent: #c8281e; --accent-ink: #ffffff; --ok: #1a7f43; --code: #f0ece3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15161a; --panel: #1e2026; --ink: #ecebe6; --muted: #a2a5b0; --line: #2e313a;
+            --accent: #d2362c; --accent-ink: #ffffff; --ok: #4cc27f; --code: #262931; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 16px 64px; }
+  h1 { font-size: clamp(32px, 6vw, 44px); line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 20px; margin: 40px 0 12px; }
+  p.lead { font-size: 18px; color: var(--muted); margin: 0 0 28px; max-width: 60ch; }
+  .meta { font-size: 14px; color: var(--muted); margin-bottom: 16px; }
+  .cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .card h3 { margin: 0 0 4px; font-size: 18px; }
+  .card .sub { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+  a.btn { display: inline-block; background: var(--accent); color: var(--accent-ink); text-decoration: none;
+          font-weight: 600; padding: 11px 18px; border-radius: 10px; }
+  a.btn:hover { filter: brightness(1.08); }
+  .sha { margin-top: 14px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
+         word-break: break-all; }
+  ol { padding-left: 22px; } li { margin: 6px 0; }
+  code { background: var(--code); padding: 2px 6px; border-radius: 6px; font-size: 14px;
+         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .note { border-left: 3px solid var(--line); padding: 2px 0 2px 14px; color: var(--muted); font-size: 15px; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bilet <span>Bulucu</span></h1>
+  <p class="lead">Dolu YHT seferini senin yerine izler. Yer açıldığı anda koltuğu seçer; site koltuğu
+    10 dakika senin için ayırır, sen de ödemeyi yaparsın.</p>
+
+  <div class="meta" id="meta">Sürüm bilgisi yükleniyor…</div>
+  <div class="cards">
+    <div class="card">
+      <h3>Windows</h3>
+      <p class="sub">Tek dosya. Kurulum yok, Edge'i kullanır.</p>
+      <a class="btn" id="win" href="indir/BiletAvcisi.exe">BiletAvcisi.exe indir</a>
+      <div class="sha" id="win-sha"></div>
+    </div>
+    <div class="card">
+      <h3>Linux</h3>
+      <p class="sub">Tek dosya. Chrome ya da Chromium kurulu olmalı.</p>
+      <a class="btn" id="lin" href="indir/BiletAvcisi-linux">BiletAvcisi-linux indir</a>
+      <div class="sha" id="lin-sha"></div>
+    </div>
+  </div>
+
+  <h2>Nasıl kullanılır</h2>
+  <ol>
+    <li>Programı aç. Seçim ekranında nereden, nereye, tarih, saat aralığı ve vagon tipini seç.</li>
+    <li>Bir tarayıcı penceresi açılır. Doğrulama kutucuğu çıkarsa işaretle, sonra programın penceresinde Enter'a bas.</li>
+    <li>Program sefer listesinde bekler ve birkaç saniyede bir yeniden bakar. Bilgisayarı kullanmaya devam edebilirsin.</li>
+    <li>Yer açılınca koltuğu seçer, alarm çalar. <strong>10 dakika içinde</strong> tarayıcıda “Devam Et” deyip ödemeyi yap.</li>
+  </ol>
+
+  <h2>Bilmen gerekenler</h2>
+  <p class="note">Windows ilk açılışta “bilgisayarınızı korudu” diyebilir: <em>Ek bilgi → Yine de çalıştır</em>.
+    Program imzasız olduğu için çıkar.</p>
+  <p class="note">Linux'ta indirdikten sonra çalıştırılabilir yap: <code>chmod +x BiletAvcisi-linux</code>,
+    sonra <code>./BiletAvcisi-linux</code>.</p>
+  <p class="note">Programın açtığı tarayıcı sekmesinde başka sayfaya geçme; siteyi kendin kullanacaksan yeni sekme aç.
+    Pencereyi kapatırsan program tarayıcıyı yeniden açar.</p>
+  <p class="note">Program doğrulama kutucuğunu çözmez. Uzun süre açık kalırsa sesli uyarıyla seni çağırır.</p>
+
+  <footer>Kişisel bir araçtır, TCDD ile bağı yoktur.</footer>
+</main>
+<script>
+  function boyut(b) { return (b / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
+  fetch('surum.json', { cache: 'no-store' }).then(r => r.json()).then(s => {
+    document.getElementById('meta').textContent =
+      'Sürüm ' + s.surum + ' · ' + new Date(s.tarih).toLocaleString('tr-TR', { dateStyle: 'long', timeStyle: 'short' });
+    for (const [id, d] of [['win', s.windows], ['lin', s.linux]]) {
+      if (!d) continue;
+      const a = document.getElementById(id);
+      a.href = 'indir/' + d.dosya;
+      a.textContent += ' (' + boyut(d.boyut) + ')';
+      document.getElementById(id + '-sha').textContent = 'SHA-256: ' + d.sha256;
+    }
+  }).catch(() => { document.getElementById('meta').textContent = ''; });
+</script>
+</body>
+</html>

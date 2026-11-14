@@ -1,0 +1,120 @@
+name: Derle ve yayınla
+
+# main'e gelen her değişiklikte Windows ve Linux sürümlerini derler, ikisini de gerçek tarayıcıyla
+# kısa bir nöbet çalıştırarak dener, geçerse biletbulucu.zerohidz.com'a yükler.
+#
+# Gereken repo secret'ları (Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST         sunucu adresi (ör. 212.87.221.225)
+#   DEPLOY_USER         SSH kullanıcısı
+#   DEPLOY_SSH_KEY      yalnız bu iş için üretilmiş özel anahtar (sunucuda authorized_keys'e eklenir)
+#   DEPLOY_KNOWN_HOSTS  `ssh-keyscan <host>` çıktısı
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["bilet_avcisi.py", "build.py", "pyproject.toml", "uv.lock", "istasyonlar.json", "alarm.mp3",
+            "site/**", ".github/workflows/yayin.yml"]
+
+concurrency:
+  group: yayin
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --dev
+      - run: uv run --dev python build.py
+      - name: Deneme (Edge ile gerçek nöbet)
+        shell: pwsh
+        run: |
+          $d = (Get-Date).AddDays(5).ToString("dd.MM.yyyy")
+          $ayar = @{ nereden="ANKARA GAR"; nereye="KONYA"; gidis=$d; vagonlar=@("EKONOMI"); yolcu=1; aralik=10; bulunca_dur=$false; otomatik_tut=$false } | ConvertTo-Json
+          [IO.File]::WriteAllText("$PWD\test_ayar.json", $ayar)
+          $env:PYTHONIOENCODING = "utf-8"
+          $env:TBB_SESSIZ = "1"
+          $p = Start-Process -FilePath "dist\BiletAvcisi.exe" -ArgumentList "--ayar","test_ayar.json","--hemen" `
+               -RedirectStandardOutput out.log -RedirectStandardError err.log -PassThru -NoNewWindow
+          Start-Sleep -Seconds 90
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $log = Get-Content out.log -Raw -Encoding utf8
+          Write-Host $log
+          Get-Content err.log -Raw -Encoding utf8 | Select-Object -First 40 | Write-Host
+          if ($log -notmatch "Microsoft Edge") { throw "Edge açılamadı" }
+          if ($log -notmatch "Nöbet başladı") { throw "Site/store hazırlanamadı" }
+          if ($log -match "GİDİŞ: \d+ sefer") { Write-Host "✔ Gerçek arama sonucu alındı" }
+          else { Write-Host "::warning::Arama sonucu gelmedi (veri merkezi IP'sine captcha çıkmış olabilir)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/BiletAvcisi.exe
+
+  linux:
+    # Eski glibc'de derlenen tek dosya yeni dağıtımlarda da çalışır.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --dev
+      - run: uv run --dev python build.py && mv dist/BiletAvcisi dist/BiletAvcisi-linux
+      - name: Deneme (Chrome ile gerçek nöbet)
+        run: |
+          d=$(date -d "+5 days" +%d.%m.%Y)
+          printf '{"nereden":"ANKARA GAR","nereye":"KONYA","gidis":"%s","vagonlar":["EKONOMI"],"yolcu":1,"aralik":10,"bulunca_dur":false,"otomatik_tut":false}' "$d" > test_ayar.json
+          TBB_SESSIZ=1 timeout 90 xvfb-run -a dist/BiletAvcisi-linux --ayar test_ayar.json --hemen > out.log 2>&1 || true
+          cat out.log
+          grep -q "Tarayıcı:" out.log || { echo "Tarayıcı açılamadı"; exit 1; }
+          grep -q "Nöbet başladı" out.log || { echo "Site/store hazırlanamadı"; exit 1; }
+          grep -qE "GİDİŞ: [0-9]+ sefer" out.log && echo "✔ Gerçek arama sonucu alındı" \
+            || echo "::warning::Arama sonucu gelmedi (veri merkezi IP'sine captcha çıkmış olabilir)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/BiletAvcisi-linux
+
+  yayinla:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      HOST: ${{ secrets.DEPLOY_HOST }}
+      USR: ${{ secrets.DEPLOY_USER }}
+      KOK: /var/www/biletbulucu.zerohidz.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: art }
+      - name: Yayın klasörünü hazırla
+        run: |
+          surum="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)+${GITHUB_RUN_NUMBER}"
+          mkdir -p out/indir
+          cp -r site/. out/
+          cp art/windows/BiletAvcisi.exe out/indir/BiletAvcisi.exe
+          cp art/linux/BiletAvcisi-linux out/indir/BiletAvcisi-linux
+          chmod 755 out/indir/BiletAvcisi-linux
+          dosya() { printf '{"dosya":"%s","boyut":%s,"sha256":"%s"}' "$1" "$(stat -c%s "out/indir/$1")" "$(sha256sum "out/indir/$1" | cut -d' ' -f1)"; }
+          printf '{"surum":"%s","tarih":"%s","commit":"%s","windows":%s,"linux":%s}\n' \
+            "$surum" "$(date -u +%FT%TZ)" "${GITHUB_SHA::7}" "$(dosya BiletAvcisi.exe)" "$(dosya BiletAvcisi-linux)" > out/surum.json
+          cat out/surum.json
+      - name: Sunucuya yükle
+        if: env.HOST != ''
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          ssh_="ssh -i ~/.ssh/id_deploy"
+          rel="$KOK/releases/$(date -u +%Y%m%d-%H%M%S)"
+          rsync -a -e "$ssh_" out/ "$USR@$HOST:$rel/"
+          # Yeni sürümü atomik olarak devreye al, en yeni 2 sürüm dışındakileri sil (sunucu diski dar).
+          $ssh_ "$USR@$HOST" "ln -sfn '$rel' '$KOK/current.tmp' && mv -T '$KOK/current.tmp' '$KOK/current' \
+            && ls -1dt '$KOK'/releases/* | tail -n +3 | xargs -r rm -rf"
+      - name: Yayını doğrula
+        if: env.HOST != ''
+        run: |
+          beklenen=$(sha256sum out/indir/BiletAvcisi.exe | cut -d' ' -f1)
+          gelen=$(curl -fsSL https://biletbulucu.zerohidz.com/indir/BiletAvcisi.exe | sha256sum | cut -d' ' -f1)
+          [ "$beklenen" = "$gelen" ] && echo "✔ Sitedeki exe yeni sürüm" || { echo "Sitedeki exe farklı"; exit 1; }
+          curl -fsS https://biletbulucu.zerohidz.com/surum.json
