@@ -5,94 +5,417 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bilet Bulucu</title>
 <meta name="description" content="TCDD YHT bileti nöbetçisi: dolu seferde yer açılınca bulur ve koltuğu 10 dakikalığına senin için tutar.">
+<meta name="theme-color" content="#0f3d47">
+<link rel="preload" href="fonts/big-shoulders-display-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+  @font-face { font-family: "Big Shoulders"; font-weight: 800; font-display: swap;
+    src: url(fonts/big-shoulders-display-latin-800-normal.woff2) format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "Big Shoulders"; font-weight: 800; font-display: swap;
+    src: url(fonts/big-shoulders-display-latin-ext-800-normal.woff2) format("woff2");
+    unicode-range: U+0100-02AF, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+  @font-face { font-family: "Big Shoulders"; font-weight: 600; font-display: swap;
+    src: url(fonts/big-shoulders-display-latin-600-normal.woff2) format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "Big Shoulders"; font-weight: 600; font-display: swap;
+    src: url(fonts/big-shoulders-display-latin-ext-600-normal.woff2) format("woff2");
+    unicode-range: U+0100-02AF, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+  @font-face { font-family: "Figtree"; font-weight: 400; font-display: swap;
+    src: url(fonts/figtree-latin-400-normal.woff2) format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "Figtree"; font-weight: 400; font-display: swap;
+    src: url(fonts/figtree-latin-ext-400-normal.woff2) format("woff2");
+    unicode-range: U+0100-02AF, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+  @font-face { font-family: "Figtree"; font-weight: 600; font-display: swap;
+    src: url(fonts/figtree-latin-600-normal.woff2) format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "Figtree"; font-weight: 600; font-display: swap;
+    src: url(fonts/figtree-latin-ext-600-normal.woff2) format("woff2");
+    unicode-range: U+0100-02AF, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
   :root {
-    --bg: #f6f4ef; --panel: #ffffff; --ink: #1c1d22; --muted: #5d6170; --line: #e3ded3;
-    --accent: #c8281e; --accent-ink: #ffffff; --ok: #1a7f43; --code: #f0ece3;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #15161a; --panel: #1e2026; --ink: #ecebe6; --muted: #a2a5b0; --line: #2e313a;
-            --accent: #d2362c; --accent-ink: #ffffff; --ok: #4cc27f; --code: #262931; }
+    --petrol: #0f3d47; --petrol-2: #15505b; --petrol-deep: #0a2b33; --ink: #10202a;
+    --okra: #e3a63c; --okra-2: #c98b25; --kemik: #f2ead9; --kemik-dim: #b9dcd6; --kirmizi: #c8392a;
+    --mist: #7fa8a6; --display: "Big Shoulders", "Arial Narrow", sans-serif;
+    --body: "Figtree", system-ui, sans-serif; --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+    --pad: clamp(20px, 5vw, 64px); --wrap: 1180px;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 760px; margin: 0 auto; padding: 48px 16px 64px; }
-  h1 { font-size: clamp(32px, 6vw, 44px); line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
-  h1 span { color: var(--accent); }
-  h2 { font-size: 20px; margin: 40px 0 12px; }
-  p.lead { font-size: 18px; color: var(--muted); margin: 0 0 28px; max-width: 60ch; }
-  .meta { font-size: 14px; color: var(--muted); margin-bottom: 16px; }
-  .cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
-  .card h2 { margin: 0 0 4px; font-size: 18px; }
-  .card .sub { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
-  a.btn { display: inline-block; background: var(--accent); color: var(--accent-ink); text-decoration: none;
-          font-weight: 600; padding: 11px 18px; border-radius: 10px; }
-  a.btn:hover { filter: brightness(1.08); }
-  .sha { margin-top: 14px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
-         word-break: break-all; }
-  ol { padding-left: 22px; } li { margin: 6px 0; }
-  code { background: var(--code); padding: 2px 6px; border-radius: 6px; font-size: 14px;
-         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .note { border-left: 3px solid var(--line); padding: 2px 0 2px 14px; color: var(--muted); font-size: 15px; }
-  footer { margin-top: 48px; color: var(--muted); font-size: 13px; }
+  html { background: var(--petrol-deep); scrollbar-color: var(--okra) var(--petrol-deep); }
+  body { margin: 0; background: var(--petrol); color: var(--kemik); font: 17px/1.6 var(--body); }
+  ::selection { background: var(--okra); color: var(--ink); }
+  a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  :focus-visible { outline: 3px solid var(--okra); outline-offset: 3px; }
+  .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--pad); }
+  h1, h2, h3 { font-family: var(--display); font-weight: 800; text-transform: uppercase; line-height: .92;
+               letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+  h2 { font-size: clamp(44px, 7vw, 84px); }
+  h3 { font-size: 30px; letter-spacing: 0; }
+  p { margin: 0; }
+
+  /* Baskı greni: afişin litografi dokusu */
+  .grain { position: relative; isolation: isolate; }
+  .grain::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 5; opacity: .2;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1.4 -.35'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+  /* ---------- Afiş ---------- */
+  .poster { min-height: min(100svh, 920px); display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+  .poster-top { padding-top: clamp(28px, 6vh, 64px); position: relative; z-index: 2; }
+  .poster h1 { font-size: clamp(76px, 15vw, 196px); line-height: .8; color: var(--kemik); }
+  .poster h1 .alt { display: block; color: var(--okra); }
+  .lead { max-width: 30ch; font-size: clamp(19px, 2vw, 23px); line-height: 1.45; margin-top: 26px; color: var(--kemik); }
+  .lead strong { color: var(--okra); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; margin-top: 30px; }
+  .btn { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; background: var(--okra);
+         color: var(--ink); font: 800 22px/1 var(--display); text-transform: uppercase; letter-spacing: .02em;
+         padding: 16px 22px 15px; transition: background .2s, transform .2s cubic-bezier(.2,.8,.2,1); }
+  .btn svg { width: 18px; height: 18px; flex: none; }
+  .btn:hover { background: #f0b850; transform: translateY(-2px); }
+  .btn:active { transform: translateY(0); }
+  .btn .size { font: 600 15px/1 var(--body); text-transform: none; letter-spacing: 0; opacity: .75; }
+  .alt-link { font-weight: 600; color: var(--kemik); }
+  .alt-link:hover { color: var(--okra); }
+  .meta { margin-top: 18px; font-size: 14px; color: var(--kemik-dim); min-height: 1.6em; }
+
+  .scene { position: relative; align-self: end; margin-top: 24px; }
+  .scene svg { display: block; width: 100%; height: auto; }
+  .train-wrap { animation: varis 2.6s cubic-bezier(.12,.75,.2,1) both .2s; }
+  @keyframes varis { from { transform: translateX(42%); } to { transform: none; } }
+  .pole { animation: none; }
+
+  /* ---------- Koltuk nöbeti ---------- */
+  .watch { background: var(--okra); color: var(--ink); padding: clamp(64px, 10vw, 120px) 0; }
+  .watch-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(32px, 6vw, 80px); align-items: center; }
+  .watch p { font-size: 19px; max-width: 36ch; margin-top: 22px; }
+  .coach { background: var(--kemik); padding: 22px 26px 18px; box-shadow: 0 18px 40px -18px rgba(16,32,42,.55); }
+  .coach-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+                font: 800 22px/1 var(--display); text-transform: uppercase; }
+  .coach-head span:last-child { font: 600 14px/1 var(--body); text-transform: none; color: #4b5a62; }
+  .seats { display: grid; grid-template-columns: repeat(12, 1fr); grid-template-rows: repeat(2, auto) 26px repeat(2, auto);
+           gap: 7px; margin: 18px 0 14px; }
+  .aisle { grid-column: 1 / -1; display: flex; align-items: center; }
+  .aisle::before { content: ""; flex: 1; border-top: 2px dashed #b7b2a5; }
+  .seat { aspect-ratio: 1 / 1.08; border-radius: 6px 6px 3px 3px; background: var(--petrol); position: relative;
+          transition: background .35s; }
+  .seat::after { content: ""; position: absolute; left: 14%; right: 14%; bottom: 14%; height: 18%; border-radius: 2px;
+                 background: rgba(242,234,217,.18); }
+  .seat.free { background: var(--okra); animation: blink .5s steps(2) 3; }
+  .seat.held { background: var(--kirmizi); }
+  .seat.held::after { background: none; inset: 0; height: auto;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12.5l4 4 8-9' fill='none' stroke='%23f2ead9' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 62% no-repeat; }
+  @keyframes blink { 50% { background: var(--kemik); outline: 2px solid var(--okra); } }
+  .coach-foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+                border-top: 2px solid var(--ink); padding-top: 14px; }
+  .status { font-weight: 600; font-size: 16px; min-height: 1.6em; }
+  .timer { font: 800 46px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--ink); }
+  .timer.live { color: var(--kirmizi); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 14px; font-size: 14px; color: #4b5a62; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .note-synth { margin-top: 10px; font-size: 13px; color: #6b5a33; }
+
+  /* ---------- Peronlar ---------- */
+  .platforms { padding: clamp(72px, 10vw, 128px) 0 clamp(56px, 8vw, 96px); }
+  .platforms > .wrap > p { max-width: 46ch; margin-top: 18px; color: var(--kemik-dim); font-size: 18px; }
+  .boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 28px; margin-top: 44px; }
+  .board { background: var(--ink); padding: 28px 30px 26px; display: grid; grid-template-columns: auto 1fr; gap: 6px 22px;
+           box-shadow: 0 20px 40px -24px rgba(0,0,0,.6); }
+  .board .no { grid-row: 1 / span 3; width: 74px; height: 74px; border-radius: 50%; background: var(--kemik); color: var(--ink);
+               display: grid; place-items: center; font: 800 46px/1 var(--display); }
+  .board h3 { align-self: end; }
+  .board .sub { color: var(--kemik-dim); font-size: 16px; }
+  .board .btn { margin-top: 14px; justify-self: start; font-size: 20px; text-transform: none; letter-spacing: .01em; }
+  .btn .size { white-space: nowrap; }
+  .board .sha { grid-column: 1 / -1; margin-top: 18px; padding-top: 14px; border-top: 1px solid #2a3a44;
+                font: 12px/1.5 var(--mono); color: var(--mist); word-break: break-all; min-height: 1.5em; }
+
+  /* ---------- Güzergâh ---------- */
+  .route { background: var(--kemik); color: var(--ink); padding: clamp(72px, 10vw, 120px) 0; }
+  .line { list-style: none; margin: 56px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px; position: relative; }
+  .line::before { content: ""; position: absolute; top: 15px; left: 15px; right: 0; height: 8px;
+                  background: repeating-linear-gradient(90deg, var(--ink) 0 34px, var(--kemik) 34px 40px); }
+  .stop { position: relative; padding-top: 58px; }
+  .stop::before { content: ""; position: absolute; top: 0; left: 0; width: 38px; height: 38px; border-radius: 50%;
+                  background: var(--kemik); border: 7px solid var(--ink); }
+  .stop.end::before { background: var(--kirmizi); border-color: var(--kirmizi); box-shadow: inset 0 0 0 6px var(--kemik); }
+  .stop h3 { font-size: 30px; }
+  .stop p { margin-top: 10px; font-size: 16.5px; color: #33424b; }
+  .stop strong { color: #a52b1e; }
+
+  /* ---------- Anons ---------- */
+  .notice { padding: clamp(72px, 10vw, 120px) 0 0; }
+  .notes { margin-top: 40px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+           gap: 0 48px; }
+  .notes > div { display: grid; grid-template-columns: 34px 1fr; gap: 16px; padding: 22px 0;
+                 border-top: 1px solid rgba(242,234,217,.2); }
+  .notes svg { width: 34px; height: 34px; color: var(--okra); }
+  .notes p { color: var(--kemik-dim); }
+  .notes b { color: var(--kemik); font-weight: 600; }
+  code { font: 14px var(--mono); background: var(--petrol-deep); color: var(--kemik); padding: 2px 7px; }
+
+  footer { margin-top: clamp(64px, 10vw, 112px); }
+  footer svg { display: block; width: 100%; height: auto; }
+  footer .fine { background: var(--ink); color: var(--mist); font-size: 14px; padding: 18px 0 28px; }
+
+  @media (min-width: 1000px) {
+    .poster-top { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: clamp(40px, 6vw, 96px); align-items: end; }
+    .poster h1 { grid-row: 1 / span 3; font-size: clamp(120px, 12vw, 176px); }
+    .lead { margin-top: 0; }
+    .scene svg { height: clamp(260px, 42vh, 420px); }
+  }
+  @media (max-width: 860px) {
+    .watch-grid { grid-template-columns: 1fr; }
+    .line { grid-template-columns: 1fr; gap: 34px; }
+    .line::before { top: 15px; bottom: 0; left: 15px; right: auto; width: 8px; height: auto;
+                    background: repeating-linear-gradient(180deg, var(--ink) 0 34px, var(--kemik) 34px 40px); }
+    .stop { padding: 0 0 0 64px; }
+  }
+  @media (max-width: 560px) {
+    .poster { min-height: 0; }
+    .scene { margin-top: 40px; }
+    .scene svg { width: 170%; margin-left: -4%; }
+    .board .btn { font-size: 18px; padding: 14px 16px 13px; }
+    .seats { gap: 4px; } .coach { padding: 18px 16px 14px; }
+    .board { padding: 24px 20px; gap: 6px 16px; } .board .no { width: 58px; height: 58px; font-size: 36px; }
+    .timer { font-size: 38px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .train-wrap, .seat.free { animation: none; }
+    .btn { transition: none; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>Bilet <span>Bulucu</span></h1>
-  <p class="lead">Dolu YHT seferini senin yerine izler. Yer açıldığı anda koltuğu seçer; site koltuğu
-    10 dakika senin için ayırır, sen de ödemeyi yaparsın.</p>
 
-  <div class="meta" id="meta">Sürüm bilgisi yükleniyor…</div>
-  <div class="cards">
-    <div class="card">
-      <h2>Windows</h2>
-      <p class="sub">Tek dosya. Kurulum yok, Edge'i kullanır.</p>
-      <a class="btn" id="win" href="indir/BiletAvcisi.exe">BiletAvcisi.exe indir</a>
-      <div class="sha" id="win-sha"></div>
+<header class="poster grain">
+  <div class="wrap poster-top">
+    <h1>Bilet<span class="alt">Bulucu</span></h1>
+    <p class="lead">Dolu YHT seferini senin yerine izler. Bir koltuk boşaldığı anda seçer; site koltuğu
+      <strong>10 dakika</strong> sana ayırır, sen de ödemeyi yaparsın.</p>
+    <div class="actions">
+      <a class="btn" data-os="win" href="indir/BiletAvcisi.exe">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
+        <span><span lang="en">Windows</span> için indir</span> <span class="size"></span></a>
+      <a class="alt-link" href="#peronlar">Linux sürümü</a>
     </div>
-    <div class="card">
-      <h2>Linux</h2>
-      <p class="sub">Tek dosya. Chrome ya da Chromium kurulu olmalı.</p>
-      <a class="btn" id="lin" href="indir/BiletAvcisi-linux">BiletAvcisi-linux indir</a>
-      <div class="sha" id="lin-sha"></div>
-    </div>
+    <p class="meta" id="meta"></p>
   </div>
 
-  <h2>Nasıl kullanılır</h2>
-  <ol>
-    <li>Programı aç. Seçim ekranında nereden, nereye, tarih, saat aralığı ve vagon tipini seç.</li>
-    <li>Bir tarayıcı penceresi açılır. Doğrulama kutucuğu çıkarsa işaretle, sonra programın penceresinde Enter'a bas.</li>
-    <li>Program sefer listesinde bekler ve birkaç saniyede bir yeniden bakar. Bilgisayarı kullanmaya devam edebilirsin.</li>
-    <li>Yer açılınca koltuğu seçer, alarm çalar. <strong>10 dakika içinde</strong> tarayıcıda “Devam Et” deyip ödemeyi yap.</li>
-  </ol>
+  <div class="scene" aria-hidden="true">
+    <svg viewBox="0 0 1440 420" preserveAspectRatio="xMidYMax slice">
+      <!-- güneş ve dağlar -->
+      <circle cx="1130" cy="168" r="96" fill="#e3a63c"/>
+      <path d="M0 250 L150 196 L250 222 L390 150 L520 214 L640 176 L780 226 L930 160 L1060 214 L1210 172 L1340 210 L1440 186 V420 H0Z" fill="#15505b"/>
+      <path d="M0 290 L120 262 L300 284 L470 246 L660 280 L840 252 L1020 286 L1210 254 L1440 278 V420 H0Z" fill="#0a2b33"/>
+      <!-- bozkır -->
+      <rect y="300" width="1440" height="120" fill="#c98b25"/>
+      <path d="M0 300 H1440 V312 H0Z" fill="#e3a63c"/>
+      <!-- telgraf direkleri -->
+      <g stroke="#10202a" stroke-width="4" fill="none">
+        <path d="M90 300 V198 M74 210 H106 M78 222 H102"/><path d="M450 300 V198 M434 210 H466 M438 222 H462"/>
+        <path d="M810 300 V198 M794 210 H826 M798 222 H822"/><path d="M1170 300 V198 M1154 210 H1186 M1158 222 H1182"/>
+        <path d="M90 212 Q270 236 450 212 Q630 236 810 212 Q990 236 1170 212 Q1305 230 1440 214" stroke-width="1.5"/>
+      </g>
+      <!-- ray -->
+      <rect y="384" width="1440" height="36" fill="#10202a"/>
+      <path d="M0 386 H1440" stroke="#7fa8a6" stroke-width="4"/>
+      <g fill="#33424b"><rect x="0" y="392" width="1440" height="6"/></g>
+      <path d="M0 404 H1440" stroke="#0a2b33" stroke-width="10" stroke-dasharray="22 18"/>
+      <!-- tren -->
+      <g class="train-wrap">
+        <g transform="translate(150 272)">
+          <!-- burun vagonu -->
+          <path d="M0 96 C10 60 60 34 150 28 L300 26 L300 108 L14 108 Q-2 106 0 96Z" fill="#f2ead9"/>
+          <path d="M30 60 C56 42 96 34 140 32 L148 58 L36 64Z" fill="#10202a"/>
+          <path d="M6 86 C40 84 120 84 300 84 L300 92 L4 94Z" fill="#c8392a"/>
+          <rect x="170" y="40" width="120" height="20" rx="4" fill="#10202a"/>
+          <path d="M210 26 L232 4 L262 18 M232 4 L246 26" stroke="#10202a" stroke-width="3" fill="none"/>
+          <!-- vagonlar -->
+          <g fill="#f2ead9">
+            <rect x="306" y="26" width="244" height="82" rx="10"/><rect x="556" y="26" width="244" height="82" rx="10"/>
+            <rect x="806" y="26" width="244" height="82" rx="10"/><rect x="1056" y="26" width="244" height="82" rx="10"/>
+          </g>
+          <g fill="#10202a">
+            <rect x="318" y="40" width="220" height="20" rx="4"/><rect x="568" y="40" width="220" height="20" rx="4"/>
+            <rect x="818" y="40" width="220" height="20" rx="4"/><rect x="1068" y="40" width="220" height="20" rx="4"/>
+          </g>
+          <!-- boş koltuk: tek sıcak pencere -->
+          <rect x="884" y="40" width="22" height="20" fill="#e3a63c"/>
+          <g fill="#f2ead9"><rect x="356" y="40" width="3" height="20"/><rect x="396" y="40" width="3" height="20"/>
+            <rect x="436" y="40" width="3" height="20"/><rect x="476" y="40" width="3" height="20"/><rect x="516" y="40" width="3" height="20"/>
+            <rect x="606" y="40" width="3" height="20"/><rect x="646" y="40" width="3" height="20"/><rect x="686" y="40" width="3" height="20"/>
+            <rect x="726" y="40" width="3" height="20"/><rect x="766" y="40" width="3" height="20"/>
+            <rect x="856" y="40" width="3" height="20"/><rect x="906" y="40" width="3" height="20"/><rect x="946" y="40" width="3" height="20"/>
+            <rect x="986" y="40" width="3" height="20"/><rect x="1026" y="40" width="3" height="20"/>
+            <rect x="1106" y="40" width="3" height="20"/><rect x="1146" y="40" width="3" height="20"/><rect x="1186" y="40" width="3" height="20"/>
+            <rect x="1226" y="40" width="3" height="20"/><rect x="1266" y="40" width="3" height="20"/></g>
+          <path d="M306 84 H1300 V92 H306Z" fill="#c8392a"/>
+          <!-- kapılar -->
+          <g stroke="#b7b2a5" stroke-width="2" fill="none">
+            <path d="M530 34 V102 M576 34 V102 M780 34 V102 M826 34 V102 M1030 34 V102 M1076 34 V102"/>
+          </g>
+          <!-- boji -->
+          <g fill="#10202a">
+            <rect x="40" y="106" width="70" height="8"/><rect x="220" y="106" width="70" height="8"/>
+            <rect x="520" y="106" width="70" height="8"/><rect x="770" y="106" width="70" height="8"/>
+            <rect x="1020" y="106" width="70" height="8"/><rect x="1220" y="106" width="70" height="8"/>
+          </g>
+        </g>
+      </g>
+    </svg>
+  </div>
+</header>
 
-  <h2>Bilmen gerekenler</h2>
-  <p class="note">Windows ilk açılışta “bilgisayarınızı korudu” diyebilir: <em>Ek bilgi → Yine de çalıştır</em>.
-    Program imzasız olduğu için çıkar.</p>
-  <p class="note">Linux'ta indirdikten sonra çalıştırılabilir yap: <code>chmod +x BiletAvcisi-linux</code>,
-    sonra <code>./BiletAvcisi-linux</code>.</p>
-  <p class="note">Programın açtığı tarayıcı sekmesinde başka sayfaya geçme; siteyi kendin kullanacaksan yeni sekme aç.
-    Pencereyi kapatırsan program tarayıcıyı yeniden açar.</p>
-  <p class="note">Program doğrulama kutucuğunu çözmez. Uzun süre açık kalırsa sesli uyarıyla seni çağırır.</p>
+<main>
+  <section class="watch grain" aria-labelledby="nobet">
+    <div class="wrap watch-grid">
+      <div>
+        <h2 id="nobet">Dolu vagon,<br>tek boş koltuk</h2>
+        <p>TCDD'de sefer doluysa bile iptal edilen ya da süresi dolan rezervasyonlar koltukları gün içinde geri bırakır.
+          Program sefer listesinde bekler, birkaç saniyede bir bakar ve boşalan koltuğu ilk o görür.</p>
+      </div>
+      <figure class="coach" style="margin:0" aria-label="Temsilî vagon planı: dolu koltuklardan biri boşalıyor ve tutuluyor">
+        <div class="coach-head"><span>Vagon 3 · Ekonomi</span><span>Ankara Gar → İstanbul (Söğütlüçeşme)</span></div>
+        <div class="seats" id="seats"></div>
+        <div class="coach-foot">
+          <span class="status" id="status" aria-live="polite">Bütün koltuklar dolu. Nöbet sürüyor.</span>
+          <span class="timer" id="timer">10:00</span>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--petrol)"></i>Dolu</span>
+          <span><i style="background:var(--okra)"></i>Boşaldı</span>
+          <span><i style="background:var(--kirmizi)"></i>Senin için tutuldu</span>
+        </div>
+        <figcaption class="note-synth">Temsilî canlandırma. Sefer ve koltuklar örnektir.</figcaption>
+      </figure>
+    </div>
+  </section>
 
-  <footer>Kişisel bir araçtır, TCDD ile bağı yoktur.</footer>
+  <section class="platforms grain" id="peronlar" aria-labelledby="indir">
+    <div class="wrap">
+      <h2 id="indir">Peronlar</h2>
+      <p>İkisi de tek dosya. İndir, aç, kurulum yok.</p>
+      <div class="boards">
+        <div class="board">
+          <span class="no" aria-hidden="true">1</span>
+          <h3 lang="en">Windows</h3>
+          <p class="sub">Bilgisayarda hazır gelen Edge'i kullanır.</p>
+          <a class="btn" data-os="win" href="indir/BiletAvcisi.exe">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
+            BiletAvcisi.exe <span class="size"></span></a>
+          <div class="sha" data-sha="win"></div>
+        </div>
+        <div class="board">
+          <span class="no" aria-hidden="true">2</span>
+          <h3 lang="en">Linux</h3>
+          <p class="sub">Chrome ya da Chromium kurulu olmalı.</p>
+          <a class="btn" data-os="lin" href="indir/BiletAvcisi-linux">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m0 0l-6-6m6 6l6-6M4 21h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square"/></svg>
+            BiletAvcisi-linux <span class="size"></span></a>
+          <div class="sha" data-sha="lin"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="route" aria-labelledby="guzergah">
+    <div class="wrap">
+      <h2 id="guzergah">Güzergâh</h2>
+      <ol class="line">
+        <li class="stop"><h3>Seçim</h3><p>Programı aç. Nereden, nereye, tarih, saat aralığı ve vagon tipini seç.</p></li>
+        <li class="stop"><h3>Tarayıcı</h3><p>Bir tarayıcı penceresi açılır. Doğrulama kutucuğu çıkarsa işaretle, sonra programın penceresinde Enter'a bas.</p></li>
+        <li class="stop"><h3>Nöbet</h3><p>Program sefer listesinde bekler, birkaç saniyede bir yeniden bakar. Sen bilgisayarı kullanmaya devam et.</p></li>
+        <li class="stop end"><h3>Ödeme</h3><p>Yer açılınca koltuğu seçer, alarm çalar. <strong>10 dakika içinde</strong> tarayıcıda “Devam Et” deyip ödemeyi yap.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="notice" aria-labelledby="anons">
+    <div class="wrap">
+      <h2 id="anons">Yolcuların dikkatine</h2>
+      <div class="notes">
+        <div>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3l11 4v8c0 7-5 12-11 14C10 27 5 22 5 15V7z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M16 10v7m0 4v1" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+          <p><b>Windows uyarısı.</b> İlk açılışta “bilgisayarınızı korudu” diyebilir: <em>Ek bilgi → Yine de çalıştır</em>. Program imzasız olduğu için çıkar.</p>
+        </div>
+        <div>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="6" width="24" height="20" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M9 13l4 3-4 3m7 0h6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"/></svg>
+          <p><b>Linux'ta çalıştırma.</b> İndirdikten sonra <code>chmod +x BiletAvcisi-linux</code>, ardından <code>./BiletAvcisi-linux</code>.</p>
+        </div>
+        <div>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="7" width="24" height="18" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M4 12h24" stroke="currentColor" stroke-width="2.5"/><path d="M12 17l8 5m0-5l-8 5" stroke="currentColor" stroke-width="2.5"/></svg>
+          <p><b>Sekmeye dokunma.</b> Programın açtığı sekmede başka sayfaya geçme; siteyi kendin kullanacaksan yeni sekme aç. Pencereyi kapatırsan program tarayıcıyı yeniden açar.</p>
+        </div>
+        <div>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 12h5l7-6v20l-7-6H6z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M22 11c2 3 2 7 0 10m3-13c3.5 4.5 3.5 11.5 0 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+          <p><b>Doğrulama kutucuğu.</b> Program onu çözmez. Uzun süre açık kalırsa sesli uyarıyla seni çağırır.</p>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
+
+<footer>
+  <svg viewBox="0 0 1440 90" aria-hidden="true" preserveAspectRatio="xMidYMax slice">
+    <rect y="66" width="1440" height="24" fill="#10202a"/>
+    <path d="M0 68 H1440" stroke="#7fa8a6" stroke-width="3"/>
+    <g transform="translate(1040 30) scale(.32)">
+      <path d="M0 96 C10 60 60 34 150 28 L300 26 L300 108 L14 108 Q-2 106 0 96Z" fill="#f2ead9"/>
+      <path d="M30 60 C56 42 96 34 140 32 L148 58 L36 64Z" fill="#10202a"/>
+      <path d="M6 86 C40 84 120 84 300 84 L300 92 L4 94Z" fill="#c8392a"/>
+      <rect x="306" y="26" width="244" height="82" rx="10" fill="#f2ead9"/>
+      <rect x="318" y="40" width="220" height="20" rx="4" fill="#10202a"/>
+      <path d="M306 84 H550 V92 H306Z" fill="#c8392a"/>
+    </g>
+  </svg>
+  <div class="fine"><div class="wrap">Kişisel bir araçtır, TCDD ile bağı yoktur.</div></div>
+</footer>
+
 <script>
+  // Sürüm bilgisi
   function boyut(b) { return (b / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
   fetch('surum.json', { cache: 'no-store' }).then(r => r.json()).then(s => {
     document.getElementById('meta').textContent =
       'Sürüm ' + s.surum + ' · ' + new Date(s.tarih).toLocaleString('tr-TR', { dateStyle: 'long', timeStyle: 'short' });
-    for (const [id, d] of [['win', s.windows], ['lin', s.linux]]) {
+    for (const [os, d] of [['win', s.windows], ['lin', s.linux]]) {
       if (!d) continue;
-      const a = document.getElementById(id);
-      a.href = 'indir/' + d.dosya;
-      a.textContent += ' (' + boyut(d.boyut) + ')';
-      document.getElementById(id + '-sha').textContent = 'SHA-256: ' + d.sha256;
+      document.querySelectorAll('a[data-os="' + os + '"]').forEach(a => {
+        a.href = 'indir/' + d.dosya;
+        a.querySelector('.size').textContent = boyut(d.boyut);
+      });
+      document.querySelector('[data-sha="' + os + '"]').textContent = 'SHA-256 ' + d.sha256;
     }
-  }).catch(() => { document.getElementById('meta').textContent = ''; });
+  }).catch(() => {});
+
+  // Temsilî vagon: bir koltuk boşalır, tutulur, 10 dakika geri sayılır
+  const seatsEl = document.getElementById('seats');
+  const seats = [];
+  for (let r = 0; r < 5; r++) {
+    if (r === 2) { const a = document.createElement('div'); a.className = 'aisle'; seatsEl.append(a); continue; }
+    for (let c = 0; c < 12; c++) { const s = document.createElement('div'); s.className = 'seat'; seatsEl.append(s); seats.push(s); }
+  }
+  const statusEl = document.getElementById('status'), timerEl = document.getElementById('timer');
+  const target = seats[29];
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let tick;
+  function show(sec) { timerEl.textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'); }
+  function hold() {
+    target.className = 'seat held'; timerEl.classList.add('live');
+    statusEl.textContent = 'Koltuk 30 senin için tutuldu. Ödemeye geç.';
+  }
+  function run() {
+    clearInterval(tick); target.className = 'seat'; timerEl.classList.remove('live'); show(600);
+    statusEl.textContent = 'Bütün koltuklar dolu. Nöbet sürüyor.';
+    setTimeout(() => { target.className = 'seat free'; statusEl.textContent = 'Koltuk 30 boşaldı!'; }, 2200);
+    setTimeout(() => {
+      hold(); let sec = 600;
+      tick = setInterval(() => { sec -= 7; show(Math.max(sec, 0)); if (sec <= 420) { clearInterval(tick); setTimeout(run, 2600); } }, 90);
+    }, 4000);
+  }
+  if (still) { hold(); }
+  else {
+    new IntersectionObserver((e, o) => { if (e[0].isIntersecting) { o.disconnect(); run(); } }, { threshold: .5 }).observe(seatsEl);
+  }
 </script>
 </body>
 </html>
