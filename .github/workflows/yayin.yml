@@ -99,7 +99,16 @@ jobs:
           pid=$!; sleep 90; kill $pid 2>/dev/null || true; pkill -f "Google Chrome" || true
           cat out.log
           grep -q "Tarayıcı:" out.log || { echo "Tarayıcı açılamadı"; exit 1; }
-          grep -q "Nöbet başladı" out.log || { echo "Site/store hazırlanamadı"; exit 1; }
+          if ! grep -q "Nöbet başladı" out.log; then
+            # GitHub'ın bazı macOS makineleri TCDD alan adını çözemiyor; bu programın değil makinenin ağ sorunu.
+            # Program tarayıcıyı açıp beklemeye geçtiyse ikili dosya sağlam demektir: uyar, durdurma.
+            if grep -q "Siteye ulaşılamadı" out.log; then
+              echo "::warning::Bu makineden TCDD'ye ulaşılamadı; program açıldı ve bekledi, site denemesi yapılamadı"
+              nslookup ebilet.tcddtasimacilik.gov.tr || true; nslookup github.com || true
+              exit 0
+            fi
+            echo "Site/store hazırlanamadı"; exit 1
+          fi
           grep -qE "GİDİŞ: [0-9]+ sefer" out.log && echo "✔ Gerçek arama sonucu alındı" \
             || echo "::warning::Arama sonucu gelmedi (veri merkezi IP'sine captcha çıkmış olabilir)"
       - uses: actions/upload-artifact@v4
