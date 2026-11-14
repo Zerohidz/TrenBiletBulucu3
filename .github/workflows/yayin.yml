@@ -149,8 +149,11 @@ jobs:
       - name: Yayın klasörünü hazırla
         run: |
           surum="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)+${GITHUB_RUN_NUMBER}"
+          # Sayfanın davranışı TypeScript'te (site/src); tarayıcı için JavaScript'e derlenir.
+          npx --yes -p typescript@5.6.3 tsc -p site
           mkdir -p out/indir
           cp -r site/. out/
+          rm -rf out/src out/tsconfig.json
           cp art/windows/BiletAvcisi.exe out/indir/BiletAvcisi.exe
           cp art/linux/BiletAvcisi-linux out/indir/BiletAvcisi-linux
           cp art/mac-arm64/BiletAvcisi-mac-arm64 out/indir/BiletAvcisi-mac-arm64

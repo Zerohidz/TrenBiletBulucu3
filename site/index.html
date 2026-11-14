@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bilet Bulucu</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta name="description" content="TCDD YHT bileti nöbetçisi: dolu seferde yer açılınca bulur ve koltuğu 10 dakikalığına senin için tutar.">
 <meta name="theme-color" content="#0f3d47">
 <link rel="preload" href="fonts/big-shoulders-display-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -395,52 +396,6 @@
   <div class="fine"><div class="wrap">Kişisel bir araçtır, TCDD ile bağı yoktur.</div></div>
 </footer>
 
-<script>
-  // Sürüm bilgisi
-  function boyut(b) { return (b / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
-  fetch('surum.json', { cache: 'no-store' }).then(r => r.json()).then(s => {
-    document.getElementById('meta').textContent =
-      'Sürüm ' + s.surum + ' · ' + new Date(s.tarih).toLocaleString('tr-TR', { dateStyle: 'long', timeStyle: 'short' });
-    for (const [os, d] of [['win', s.windows], ['lin', s.linux], ['mac-arm', s.mac_arm64], ['mac-intel', s.mac_intel]]) {
-      if (!d) continue;
-      document.querySelectorAll('a[data-os="' + os + '"]').forEach(a => {
-        a.href = 'indir/' + d.dosya;
-        a.querySelector('.size').textContent = boyut(d.boyut);
-      });
-      const sha = document.querySelector('[data-sha="' + os + '"]');
-      if (sha) sha.textContent = 'SHA-256 ' + d.sha256;
-    }
-  }).catch(() => {});
-
-  // Temsilî vagon: bir koltuk boşalır, tutulur, 10 dakika geri sayılır
-  const seatsEl = document.getElementById('seats');
-  const seats = [];
-  for (let r = 0; r < 5; r++) {
-    if (r === 2) { const a = document.createElement('div'); a.className = 'aisle'; seatsEl.append(a); continue; }
-    for (let c = 0; c < 12; c++) { const s = document.createElement('div'); s.className = 'seat'; seatsEl.append(s); seats.push(s); }
-  }
-  const statusEl = document.getElementById('status'), timerEl = document.getElementById('timer');
-  const target = seats[29];
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let tick;
-  function show(sec) { timerEl.textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'); }
-  function hold() {
-    target.className = 'seat held'; timerEl.classList.add('live');
-    statusEl.textContent = 'Koltuk 30 senin için tutuldu. Ödemeye geç.';
-  }
-  function run() {
-    clearInterval(tick); target.className = 'seat'; timerEl.classList.remove('live'); show(600);
-    statusEl.textContent = 'Bütün koltuklar dolu. Nöbet sürüyor.';
-    setTimeout(() => { target.className = 'seat free'; statusEl.textContent = 'Koltuk 30 boşaldı!'; }, 2200);
-    setTimeout(() => {
-      hold(); let sec = 600;
-      tick = setInterval(() => { sec -= 7; show(Math.max(sec, 0)); if (sec <= 420) { clearInterval(tick); setTimeout(run, 2600); } }, 90);
-    }, 4000);
-  }
-  if (still) { hold(); }
-  else {
-    new IntersectionObserver((e, o) => { if (e[0].isIntersecting) { o.disconnect(); run(); } }, { threshold: .5 }).observe(seatsEl);
-  }
-</script>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>
