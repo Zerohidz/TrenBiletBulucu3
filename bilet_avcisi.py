@@ -848,8 +848,17 @@ async def _adim_hatasi(page: Page, adim: str, e: Exception, sureler: list) -> Ru
 
 
 async def siteyi_hazirla(page: Page) -> None:
-    if not page.url.startswith(SITE):
-        await page.goto(SITE, wait_until="domcontentloaded")
+    # İnternet bir an yoksa (uykudan uyanma, Wi-Fi geç bağlanma, DNS hıçkırığı) çökmek yerine bekle.
+    bekleme = 5
+    while not page.url.startswith(SITE):
+        try:
+            await page.goto(SITE, wait_until="domcontentloaded")
+        except Exception as e:  # noqa: BLE001
+            if page.is_closed() or "net::" not in str(e):
+                raise
+            log(f"⚠️ Siteye ulaşılamadı ({str(e).splitlines()[0][:70]}), {bekleme} sn sonra tekrar denenecek")
+            await asyncio.sleep(bekleme)
+            bekleme = min(bekleme * 2, 60)
     for _ in range(30):
         if await page.evaluate(JS_STORE_BUL):
             return
