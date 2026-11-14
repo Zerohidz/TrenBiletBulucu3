@@ -747,7 +747,7 @@ async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
     except Exception as e:  # noqa: BLE001
         if not isinstance(e.__cause__, SinifKapali):
             raise
-        log("   ekrandaki liste eski, bir gün ileri-geri gidip tazeleniyor...")
+        log("   ekrandaki liste eski, yenileniyor...")
     sureler: list[tuple[str, float]] = [("liste tazeleme", time.monotonic())]
     try:
         await listeyi_tazele(page, bacak)
@@ -767,12 +767,12 @@ def _gun_dugmesi(page: Page, gun: date):
 
 
 async def listeyi_tazele(page: Page, bacak: Bacak) -> None:
-    """Sefer listesinde bir gün ileri sonra geri gider; kartlar sunucudaki güncel hali gösterir."""
-    hedef = datetime.strptime(bacak.tarih, "%d.%m.%Y").date()
-    for gun in (hedef + timedelta(days=1), hedef):
-        async with page.expect_response(lambda r: "train-availability" in r.url, timeout=20000):
-            await _gun_dugmesi(page, gun).dispatch_event("click", timeout=5000)
-    await page.wait_for_selector("#gidis0", timeout=10000)
+    """Sefer listesini yeniler; kartlar sunucudaki güncel hali gösterir."""
+    async with page.expect_response(lambda x: "train-availability" in x.url, timeout=30000):
+        await page.reload(wait_until="domcontentloaded")
+    await page.wait_for_selector("#gidis0", timeout=20000)
+    await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
+    await siteyi_hazirla(page)
 
 
 def cevabi_ayikla(r: dict) -> dict:
@@ -795,19 +795,26 @@ def cevabi_ayikla(r: dict) -> dict:
 
 
 async def listeden_ara(page: Page, bacak: Bacak, yolcu: int) -> dict:
-    # Not: gerçek fare tıklaması yerine DOM click olayı. Fare tıklaması Chromium'un pencereyi
-    # öne çıkarmasına yol açıyor; her turda kullanıcının odağını çalıyordu.
-    """Sefer listesinde bir gün ileri, sonra aranan güne tıklar. Ekrandaki kartlar güncellenir,
-    aranan günün cevabı da sonuç olarak döner. Böylece yer çıkınca liste zaten tazedir."""
-    hedef = datetime.strptime(bacak.tarih, "%d.%m.%Y").date()
+    """Sefer listesi sayfasını yeniler: site aramayı tek istekle tekrarlar, kartlar güncellenir ve
+    cevap sonuç olarak döner. Böylece yer çıkınca ekrandaki liste zaten tazedir.
+
+    Not: gün şeridinde ileri-geri tıklamak 15-20 turdan sonra istek göndermez hale geliyordu;
+    yenileme bu sorunu yaşamıyor ve tek istek olduğu için daha kısa sürüyor. Yenileme odak çalmaz.
+    """
     try:
-        async with page.expect_response(lambda x: "train-availability" in x.url, timeout=15000):
-            await _gun_dugmesi(page, hedef + timedelta(days=1)).dispatch_event("click", timeout=5000)
-        async with page.expect_response(lambda x: "train-availability" in x.url, timeout=15000) as bilgi:
-            await _gun_dugmesi(page, hedef).dispatch_event("click", timeout=5000)
+        async with page.expect_response(lambda x: "train-availability" in x.url, timeout=30000) as bilgi:
+            await page.reload(wait_until="domcontentloaded")
         cevap = await bilgi.value
-    except Exception as e:  # noqa: BLE001  (tıklama istek doğurmadı: bu tur arka plandan ara)
-        log(f"   gün düğmesi cevap getirmedi ({str(e).splitlines()[0][:80]}), bu tur arka plandan aranıyor")
+        await page.wait_for_selector("#gidis0", timeout=20000)
+        await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
+        await siteyi_hazirla(page)
+    except Exception as e:  # noqa: BLE001
+        log(f"   liste yenilenemedi ({str(e).splitlines()[0][:80]}), bu tur arka plandan aranıyor")
+        try:
+            await page.evaluate("() => { window.__tbbBacak = null }")  # sonraki tur listeyi baştan açsın
+            await siteyi_hazirla(page)
+        except Exception:  # noqa: BLE001
+            pass
         return await page.evaluate(JS_ARA, bacak.govde(yolcu))
     try:
         veri = await cevap.json()
@@ -953,7 +960,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                     await siteyi_hazirla(page)
                     liste = (await sefer_listesinde_mi(page)
                              and await page.evaluate("() => window.__tbbBacak") == b.anahtar)
-                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma + (40 if liste else 0), liste)
+                    sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma + (45 if liste else 0), liste)
                 except Exception as e:  # noqa: BLE001
                     sonuc = {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
 
