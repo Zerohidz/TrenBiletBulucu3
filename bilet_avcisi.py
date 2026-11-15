@@ -270,11 +270,19 @@ class Ayarlar:
     sadece_yht: bool = False
     otomatik_tut: bool = True
     cinsiyet: str = "Erkek"   # koltuk tutarken seçilecek: Erkek / Kadın
+    # Belirli seferler: kalkış saatleri ("07:35"). None: saat aralığındaki hepsi.
+    # Boş liste: tarayıcı açılınca o günün seferleri listelenip seçtirilir.
+    seferler: list[str] | None = None
+    donus_seferler: list[str] | None = None
 
     def ozet(self) -> str:
-        s = f"{self.nereden} → {self.nereye} | gidiş {self.gidis} {self.saat or 'tüm gün'}"
+        def zaman(saat: str | None, seferler: list[str] | None) -> str:
+            if seferler is None:
+                return saat or "tüm gün"
+            return "seferler: " + ", ".join(seferler) if seferler else "sefer listeden seçilecek"
+        s = f"{self.nereden} → {self.nereye} | gidiş {self.gidis} {zaman(self.saat, self.seferler)}"
         if self.donus:
-            s += f" | dönüş {self.donus} {self.donus_saat or 'tüm gün'}"
+            s += f" | dönüş {self.donus} {zaman(self.donus_saat, self.donus_seferler)}"
         ad = {k: g for g, k in VAGONLAR}
         s += f" | {', '.join(ad.get(v, v) for v in self.vagonlar)} | {self.yolcu} kişi"
         return s + (" | sadece YHT" if self.sadece_yht else "")
@@ -336,14 +344,18 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
         return questionary.select(soru, choices=secenekler, style=stil,
                                   instruction="(oklarla gez, Enter)").ask()
 
-    def saat_sor(soru: str) -> tuple[bool, str | None]:
-        secenekler = [Choice(ad, value=("hazir", d)) for ad, d in SAAT_SECENEKLERI]
+    def saat_sor(soru: str) -> tuple[bool, str | None, bool]:
+        """(tamam, saat aralığı, seferler listeden seçilecek mi)"""
+        secenekler = [Choice("O günün seferlerini listele, istediklerimi seçeyim", value=("sec", None))]
+        secenekler += [Choice(ad, value=("hazir", d)) for ad, d in SAAT_SECENEKLERI]
         secenekler.append(Choice("Özel aralık yaz...", value=("ozel", None)))
         c = questionary.select(soru, choices=secenekler, style=stil).ask()
         if c is None:
-            return False, None
+            return False, None, False
+        if c[0] == "sec":
+            return True, None, True
         if c[0] == "hazir":
-            return True, c[1]
+            return True, c[1], False
 
         def dogrula(t: str):
             try:
@@ -352,7 +364,7 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
             except Exception:  # noqa: BLE001
                 return "Biçim: SS:DD-SS:DD (örn. 07:30-10:00)"
         t = questionary.text("Saat aralığı (SS:DD-SS:DD):", validate=dogrula, style=stil).ask()
-        return (t is not None), t
+        return (t is not None), t, False
 
     print("\n🚆  TCDD BİLET AVCISI\n")
 
@@ -385,16 +397,17 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
     gidis = tarih_sor("Gidiş tarihi:", date.today())
     if gidis is None:
         return None
-    tamam, saat = saat_sor("Gidiş için kalkış saati:")
+    tamam, saat, sefer_sec = saat_sor("Gidiş için kalkış saati:")
     if not tamam:
         return None
 
     donus = donus_saat = None
+    donus_sec = False
     if tip == "Gidiş - dönüş":
         donus = tarih_sor("Dönüş tarihi:", datetime.strptime(gidis, "%d.%m.%Y").date())
         if donus is None:
             return None
-        tamam, donus_saat = saat_sor("Dönüş için kalkış saati:")
+        tamam, donus_saat, donus_sec = saat_sor("Dönüş için kalkış saati:")
         if not tamam:
             return None
 
@@ -436,7 +449,8 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
         return None
 
     a = Ayarlar(nereden["name"], nereye["name"], gidis, donus, saat, donus_saat,
-                vagonlar, yolcu, aralik, dur, yht, tut is not None, tut or "Erkek")
+                vagonlar, yolcu, aralik, dur, yht, tut is not None, tut or "Erkek",
+                [] if sefer_sec else None, [] if donus_sec else None)
     print()
     if not questionary.confirm(f"Başlansın mı?\n  {a.ozet()}\n ", default=True, style=stil).ask():
         return None
@@ -551,6 +565,7 @@ class Bacak:
     varis: dict
     tarih: str  # GG.AA.YYYY
     saat: tuple[int, int]
+    seferler: list[str] | None = None  # kalkış saatleri; None: aralıktaki hepsi
 
     @property
     def anahtar(self) -> str:
@@ -571,10 +586,14 @@ class Bacak:
         }
 
 
-def eslesen_yerler(tren: dict, vagonlar: list[str], yolcu: int, saat: tuple[int, int]) -> list[tuple[str, int]]:
+def eslesen_yerler(tren: dict, vagonlar: list[str], yolcu: int, saat: tuple[int, int],
+                   seferler: list[str] | None = None) -> list[tuple[str, int]]:
     kalkis = datetime.fromtimestamp(tren["kalkis"] / 1000, TZ)
     dk = kalkis.hour * 60 + kalkis.minute
-    if not (saat[0] <= dk <= saat[1]):
+    if seferler:
+        if f"{kalkis:%H:%M}" not in seferler:
+            return []
+    elif not (saat[0] <= dk <= saat[1]):
         return []
     return [(c["ad"], c["bos"]) for c in tren["siniflar"]
             if c["bos"] >= yolcu and any(v in norm(c["ad"]) for v in vagonlar)]
@@ -935,11 +954,52 @@ async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: i
     return gorev.result()
 
 
+async def seferleri_sectir(page: Page, b: Bacak, a: Ayarlar, args) -> list[str] | None:
+    """O günün seferlerini bir kez arayıp listeler, kullanıcıya işaretletir. Kalkış saatlerini döndürür."""
+    import questionary
+    from questionary import Choice
+
+    if not sys.stdin.isatty():
+        log(f"   {b.etiket}: sefer seçimi için terminal yok, tüm gün aranacak.")
+        return None
+    while True:
+        log(f"📋 {b.etiket} {b.tarih} seferleri getiriliyor...")
+        try:
+            await siteyi_hazirla(page)
+            sonuc = await ara(page, b, a.yolcu, args.zaman_asimi, args.takilma)
+        except Exception as e:  # noqa: BLE001
+            sonuc = {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
+        if sonuc["ok"]:
+            break
+        log(f"⚠️ Seferler alınamadı ({sonuc['status']}): {sonuc['msg']}. 5 sn sonra tekrar.")
+        await asyncio.sleep(5)
+
+    trenler = sorted((t for t in sonuc["trenler"] if not a.sadece_yht or t["tip"] == "YHT"),
+                     key=lambda t: t["kalkis"])
+    if not trenler:
+        log(f"   {b.etiket}: o gün uygun sefer yok, tüm gün aranacak.")
+        return None
+    secenekler = []
+    for t in trenler:
+        k = datetime.fromtimestamp(t["kalkis"] / 1000, TZ)
+        v = datetime.fromtimestamp(t["varis"] / 1000, TZ)
+        bos = ", ".join(f"{c['ad'].title()} {c['bos']} boş" for c in t["siniflar"]
+                        if c["bos"] > 0 and any(x in norm(c["ad"]) for x in a.vagonlar)) or "şu an dolu"
+        secenekler.append(Choice(f"{k:%H:%M} → {v:%H:%M}  {t['ad']} ({t['tip']})  · {bos}",
+                                 value=f"{k:%H:%M}"))
+    secilen = await questionary.checkbox(
+        f"{b.etiket} {b.tarih}: hangi seferler aransın? (Boşluk ile işaretle, Enter ile onayla)",
+        choices=secenekler, validate=lambda s: True if s else "En az bir sefer seç").ask_async()
+    if not secilen:
+        raise KeyboardInterrupt
+    return sorted(set(secilen))
+
+
 async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
     nereden, nereye = istasyon_coz(a.nereden, istasyonlar), istasyon_coz(a.nereye, istasyonlar)
-    bacaklar = [Bacak("GİDİŞ", nereden, nereye, a.gidis, saat_araligi(a.saat))]
+    bacaklar = [Bacak("GİDİŞ", nereden, nereye, a.gidis, saat_araligi(a.saat), a.seferler)]
     if a.donus:
-        bacaklar.append(Bacak("DÖNÜŞ", nereye, nereden, a.donus, saat_araligi(a.donus_saat)))
+        bacaklar.append(Bacak("DÖNÜŞ", nereye, nereden, a.donus, saat_araligi(a.donus_saat), a.donus_seferler))
 
     async with async_playwright() as pw:
         ctx, page = await tarayici_ac(pw, args)
@@ -950,6 +1010,16 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
             print("   Hazır olunca bu pencereye dönüp Enter'a bas (giriş zorunlu değil).")
             await asyncio.get_running_loop().run_in_executor(None, input)
             await siteyi_hazirla(page)
+
+        for b in bacaklar:
+            if b.seferler == []:
+                b.seferler = await seferleri_sectir(page, b, a, args)
+                if b.etiket == "GİDİŞ":
+                    a.seferler = b.seferler
+                else:
+                    a.donus_seferler = b.seferler
+                if not args.ayar:
+                    a.kaydet()  # "son aramayı tekrarla" seçilen seferlerle gelsin
 
         log(f"🚆 {a.ozet()}")
         log("   Nöbet başladı. Kapatmak için bu pencereyi kapat ya da Ctrl+C.")
@@ -1043,7 +1113,7 @@ async def calis(a: Ayarlar, istasyonlar: list[dict], args) -> None:
                 for t in trenler:
                     if a.sadece_yht and t["tip"] != "YHT":
                         continue
-                    yerler = eslesen_yerler(t, a.vagonlar, a.yolcu, b.saat)
+                    yerler = eslesen_yerler(t, a.vagonlar, a.yolcu, b.saat, b.seferler)
                     if not yerler:
                         continue
                     uygun += 1
