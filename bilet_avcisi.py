@@ -757,11 +757,22 @@ async def koltuk_sec(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
 
         sinif_n = norm(sinif)
         vagonlar = page.locator("button.btnWagon")
+        # Bir sınıfın koltukları başka tip bir vagonda olabilir: tekerlekli sandalye koltukları
+        # "2+2 EKONOMİ" vagonunun içinde durur. Bu yüzden vagonu düğme yazısına göre elemiyoruz;
+        # boş koltuğu olan her vagona bakılır, önce adında sınıf geçenlere. Koltuğun sınıfı
+        # aria-label'dan anlaşılır ("17B numaralı yer, ... EKONOMİ ..."). Engelli koltukları
+        # ("9H numaralı yer, YHT ENGELLİ KOLTUK, ...") Ekonomi vagonunda durur ve yalnız
+        # tekerlekli sandalyeli yolcuya satılır: bot bunları hiçbir zaman otomatik tutmaz.
+        sirali: list[tuple[int, str]] = []
         for i in range(await vagonlar.count()):
-            vg = vagonlar.nth(i)
-            metin = norm(await vg.inner_text())
-            if sinif_n not in metin or " 0 BOS" in f" {metin}":
+            metin = " ".join(norm(await vagonlar.nth(i).inner_text()).split())
+            if " 0 BOS" in f" {metin}" or "BOS" not in metin:
                 continue
+            sirali.append((i, metin))
+        sirali.sort(key=lambda x: sinif_n not in x[1])
+        gorulen: list[str] = []
+        for i, metin in sirali:
+            vg = vagonlar.nth(i)
             adim = f"vagon {metin.split()[0]}"
             sureler.append((adim, time.monotonic()))
             await vg.click()
@@ -770,10 +781,12 @@ async def koltuk_sec(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
                 await bos.first.wait_for(timeout=4000)
             except Exception:  # noqa: BLE001
                 continue
-            for j in range(min(await bos.count(), 6)):
+            for j in range(await bos.count()):
                 koltuk = bos.nth(j)
                 etiket = await koltuk.get_attribute("aria-label") or ""
-                if sinif_n not in norm(etiket):
+                if sinif_n not in norm(etiket) or "ENGELLI" in norm(etiket):
+                    if len(gorulen) < 4:
+                        gorulen.append(etiket)
                     continue
                 no = etiket.split(" ")[0]
                 adim = f"koltuk {no}"
@@ -790,7 +803,8 @@ async def koltuk_sec(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
                 return f"{bacak.tarih} {saat} {tren['ad']} · {metin.split()[0].rstrip('.')}. vagon · koltuk {no} ({cinsiyet})"
         adim = "boş koltuk"
         sureler.append((adim, time.monotonic()))
-        raise RuntimeError("haritada tıklanabilir boş koltuk kalmadı (kapılmış olabilir)")
+        raise RuntimeError("haritada tıklanabilir boş koltuk kalmadı (kapılmış olabilir)"
+                           + (f"; sınıfı tutmayan boş koltuklar: {gorulen}" if gorulen else ""))
     except Exception as e:
         raise await _adim_hatasi(page, adim, e, sureler) from e
 
