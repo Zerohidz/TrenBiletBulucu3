@@ -76,7 +76,8 @@ else:
     VERI_DIZIN = Path(__file__).resolve().parent
 VERI_DIZIN.mkdir(parents=True, exist_ok=True)
 
-ALARM = KAYNAK_DIZIN / "alarm.mp3"
+ALARM = next((p for p in (KAYNAK_DIZIN / "sasageyo.mp3", KAYNAK_DIZIN / "alarm.mp3") if p.exists()),
+             KAYNAK_DIZIN / "alarm.mp3")
 GOMULU_ISTASYONLAR = KAYNAK_DIZIN / "istasyonlar.json"
 ISTASYON_ONBELLEK = VERI_DIZIN / "istasyonlar_guncel.json"
 AYAR_DOSYASI = VERI_DIZIN / "son_arama.json"
@@ -141,14 +142,62 @@ def _windows_mesaj(baslik: str, govde: str) -> None:
 UYARI_SESI = Path("/System/Library/Sounds/Funk.aiff" if MAC else "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
 
 
+def _telefon_ayar() -> dict:
+    """Telefon bildirimi hedefleri: ntfy konusu (env NTFY_KONU ya da ntfy_konu.txt) ve
+    isteğe bağlı Telegram botu (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID)."""
+    ayar: dict = {}
+    konu = os.getenv("NTFY_KONU")
+    if not konu:
+        try:
+            konu = (VERI_DIZIN / "ntfy_konu.txt").read_text(encoding="utf-8").strip()
+        except OSError:
+            konu = ""
+    if konu:
+        ayar["ntfy"] = konu
+    token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if token and chat:
+        ayar["telegram"] = (token, chat)
+    return ayar
+
+
+def telefon_bildir(baslik: str, govde: str, acil: bool = False) -> None:
+    """Telefona anlık bildirim gönderir (ntfy ve/veya Telegram); arka planda çalışır."""
+    ayar = _telefon_ayar()
+    if not ayar:
+        return
+
+    def _gonder() -> None:
+        try:
+            if "ntfy" in ayar:
+                veri = json.dumps({"topic": ayar["ntfy"], "title": baslik, "message": govde,
+                                   "priority": 5 if acil else 3, "tags": ["train"]}).encode("utf-8")
+                req = urllib.request.Request("https://ntfy.sh", data=veri,
+                                             headers={"Content-Type": "application/json",
+                                                      "User-Agent": "BiletAvcisi"})
+                with urllib.request.urlopen(req, timeout=10, context=SSL_BAGLAMI):
+                    pass
+            if "telegram" in ayar:
+                token, chat = ayar["telegram"]
+                veri = json.dumps({"chat_id": chat, "text": f"{baslik}\n{govde}"}).encode("utf-8")
+                req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=veri,
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=10, context=SSL_BAGLAMI):
+                    pass
+        except Exception as e:  # noqa: BLE001  (bildirim yüzünden nöbet durmasın)
+            log(f"⚠️ Telefon bildirimi gönderilemedi: {str(e).splitlines()[0][:100]}")
+
+    threading.Thread(target=_gonder, daemon=True).start()
+
+
 def bildir(baslik: str, govde: str, ses: str | None = "alarm") -> None:
-    """Masaüstü bildirimi + ses. ses: "alarm" (yalnız gerçek başarı), "uyari" (dikkat), None.
+    """Masaüstü bildirimi + ses (+ telefona push). ses: "alarm" (yalnız gerçek başarı), "uyari" (dikkat), None.
 
     TBB_SESSIZ=1 ise hiçbir şey göstermez (testler kullanıcının masaüstünü rahatsız etmesin).
     """
     if os.getenv("TBB_SESSIZ"):
         log(f"   (sessiz mod, bildirim yok: {baslik})")
         return
+    telefon_bildir(baslik, govde, acil=(ses == "alarm"))
     try:
         if WINDOWS:
             if ses == "alarm" and ALARM.exists():
@@ -169,6 +218,9 @@ def bildir(baslik: str, govde: str, ses: str | None = "alarm") -> None:
                 subprocess.Popen(["osascript", "-e",
                                   f'display alert "{guvenli(baslik)}" message "{guvenli(govde)}" as critical'])
         dosya = ALARM if ses == "alarm" else UYARI_SESI if ses == "uyari" else None
+        if ses == "alarm" and shutil.which("wpctl"):  # alarmı tam sesle duyur
+            for komut in (["set-mute", "@DEFAULT_AUDIO_SINK@", "0"], ["set-volume", "@DEFAULT_AUDIO_SINK@", "1.0"]):
+                subprocess.run(["wpctl", *komut], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if dosya and dosya.exists():
             for oynatici in (["mpv", "--no-video", "--really-quiet"], ["paplay"], ["afplay"],
                              ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]):
@@ -460,49 +512,15 @@ def tui(istasyonlar: list[dict]) -> Ayarlar | None:
 
 # --------------------------------------------------------------------------- sayfa içi JS
 
-JS_STORE_BUL = """
+# Site Nuxt (Vue 3) uygulaması: eski sürümdeki webpack store'u yok. Uygulamanın
+# yüklendiği, formun/sefer listesinin hazır olduğu buradan anlaşılır.
+JS_HAZIR = """
 () => {
-  if (window.__tbbStore) return true;
-  const key = Object.keys(window).find(k => k.startsWith('webpackChunk'));
-  if (!key) return false;
-  let req;
-  window[key].push([[Symbol('tbb')], {}, r => { req = r; }]);
-  if (!req || !req.m) return false;
-  for (const id of Object.keys(req.m)) {
-    if (!req.m[id].toString().includes('getTmsServiceUrl')) continue;
-    let ex; try { ex = req(id); } catch (e) { continue; }
-    for (const k in ex) {
-      const v = ex[k];
-      if (v && v.getters && typeof v.dispatch === 'function' && 'getTmsServiceUrl' in v.getters) {
-        window.__tbbStore = v; return true;
-      }
-    }
-  }
-  return false;
-}
-"""
-
-# Ağır istasyon nesnelerini sayfada ayıklayıp sadece gerekeni Python'a yolluyoruz.
-JS_ARA = """
-async (body) => {
-  const r = await window.__tbbStore.dispatch('loadTrainList', body);
-  if (!r) return { ok: false, status: 0, msg: 'Ağ/CORS hatası (captcha doğrulanmamış olabilir)' };
-  if (!r.trainLegs) return { ok: false, status: r.status || 0, msg: JSON.stringify(r.data || r).slice(0, 300) };
-  const trenler = [];
-  for (const ta of (r.trainLegs[0]?.trainAvailabilities || [])) {
-    for (const t of (ta.trains || [])) {
-      const seg = t.segments || [];
-      if (!seg.length) continue;
-      trenler.push({
-        ad: t.commercialName || t.name, tip: t.type, no: t.number,
-        kalkis: seg[0].departureTime, varis: seg[seg.length - 1].arrivalTime,
-        siniflar: (t.cabinClassAvailabilities || []).map(c => ({
-          ad: c.cabinClass?.name || '?', bos: c.availabilityCount || 0,
-        })),
-      });
-    }
-  }
-  return { ok: true, trenler };
+  if (!window.__YTP_ENV__) return false;
+  const kok = document.querySelector('#__nuxt');
+  if (!kok || !kok.children.length) return false;
+  return !!(document.querySelector('#fromTrainInput') || document.querySelector('#searchSeferButton')
+            || document.querySelector('#gidis0'));
 }
 """
 
@@ -546,7 +564,7 @@ JS_TESHIS = """
   url: location.href,
   overlay: (document.querySelector('[data-captcha-overlay]') || {}).style?.display || 'yok',
   turnstileIframe: !!document.querySelector('iframe[src*="challenges.cloudflare"]'),
-  store: !!window.__tbbStore,
+  uygulama: !!(document.querySelector('#__nuxt') || {}).children?.length,
   gorunur: document.visibilityState,
 })
 """
@@ -570,20 +588,6 @@ class Bacak:
     @property
     def anahtar(self) -> str:
         return f"{self.kalkis['id']}-{self.varis['id']}-{self.tarih}"
-
-    def govde(self, yolcu: int) -> dict:
-        g, a, y = self.tarih.split(".")
-        return {
-            "searchRoutes": [{
-                "departureStationId": self.kalkis["id"], "departureStationName": self.kalkis["name"],
-                "arrivalStationId": self.varis["id"], "arrivalStationName": self.varis["name"],
-                "departureDate": f"{int(g):02d}-{int(a):02d}-{y} 00:00:00",
-            }],
-            "passengerTypeCounts": [{"id": 0, "count": yolcu}],
-            "searchReservation": False,
-            "searchType": "DOMESTIC",
-            "blTrainTypes": ["TURISTIK_TREN"],
-        }
 
 
 def eslesen_yerler(tren: dict, vagonlar: list[str], yolcu: int, saat: tuple[int, int],
@@ -673,8 +677,119 @@ class SinifKapali(RuntimeError):
     """Kartta sınıf düğmesi tıklanamaz halde (ekrandaki liste eski olabilir)."""
 
 
-async def sefer_listesine_git(page: Page, bacak: Bacak) -> list[tuple[str, float]]:
-    """Ana sayfadaki formu kullanıcı gibi doldurup sefer listesi sayfasını açar."""
+CAPTCHA_KODLARI = {3877201, 3877202, 3877203}
+
+
+async def _ui_arama(page: Page, tetikle, zaman_asimi: int, takilma: int) -> dict:
+    """Sayfanın kendi arama isteğini tetikler (form/Sefer Ara ya da sayfa yenileme) ve
+    `train-availability` cevabını yakalayıp sonuç olarak döndürür.
+
+    İstek sitenin kendi kodundan çıkar; oturum, channel-token, CSRF ve captcha yönetimi
+    siteye aittir. Captcha çıkarsa uygulama kutucuk çözülünce isteği tekrar dener; bu arada
+    kullanıcıyı uyarıp bekleriz. `takilma` sn içinde (captcha açık değilken) hiç cevap
+    gelmezse askıda sayıp bırakırız.
+    """
+    kayit: list = []
+
+    def _yakala(cevap):
+        if cevap.request.method == "POST" and "train-availability" in cevap.url:
+            kayit.append(cevap)
+
+    page.on("response", _yakala)
+    uyarildi = False
+    captcha_basi: float | None = None
+    loop = asyncio.get_running_loop()
+    baslangic = loop.time()
+    try:
+        await tetikle()
+        while True:
+            while kayit:
+                cevap = kayit.pop(0)
+                try:
+                    veri = await cevap.json()
+                except Exception:  # noqa: BLE001
+                    veri = None
+                kod = veri.get("code") if isinstance(veri, dict) else None
+                if cevap.status != 200 and kod in CAPTCHA_KODLARI:
+                    continue  # captcha; uygulama kendisi tekrar deneyecek, onu bekle
+                if cevap.status != 200:
+                    try:
+                        ham = await cevap.text()
+                    except Exception:  # noqa: BLE001
+                        ham = ""
+                    metin = json.dumps(veri, ensure_ascii=False) if veri is not None else ham
+                    return {"ok": False, "status": cevap.status, "msg": metin[:300]}
+                if not isinstance(veri, dict):
+                    return {"ok": False, "status": cevap.status, "msg": "cevap JSON değil"}
+                return cevabi_ayikla(veri)
+            gecen = loop.time() - baslangic
+            if gecen > zaman_asimi or (not uyarildi and captcha_basi is None and gecen > takilma):
+                try:
+                    teshis = await page.evaluate(JS_TESHIS)
+                except Exception as e:  # noqa: BLE001
+                    teshis = f"teşhis alınamadı: {str(e).splitlines()[0]}"
+                return {"ok": False, "status": -1, "yenile": True,
+                        "msg": f"{gecen:.0f} sn cevap gelmedi, istek askıda. Sayfa: {teshis}"}
+            try:
+                acik = await page.evaluate(JS_CAPTCHA_ACIK)
+            except Exception:  # noqa: BLE001  (sayfa geçişi sırasında olabilir)
+                acik = False
+            captcha_basi = (captcha_basi or loop.time()) if acik else None
+            # Turnstile çoğu zaman kutuyu bir an açıp kendi kendine geçer; kullanıcıyı boşuna çağırma.
+            if acik and not uyarildi and loop.time() - captcha_basi >= 6:
+                uyarildi = True
+                log("🧩 CAPTCHA çıktı. Tarayıcıda kutucuğu işaretle, bekliyorum...")
+                await durum(page, "Doğrulama gerekiyor: kutucuğu işaretle", "#e67e22")
+                bildir("Bilet Avcısı: doğrulama gerekiyor (bilet DEĞİL)",
+                       "Tarayıcıda 'Gerçek kişi olduğunuzu doğrulayın' kutucuğunu işaretle.", ses="uyari")
+                await page.bring_to_front()
+            await asyncio.sleep(0.5)
+    finally:
+        try:
+            page.remove_listener("response", _yakala)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _tarih_sec(page: Page, gun: date) -> None:
+    """Takvimden gidiş tarihini seçer ve alanda gerçekten o tarihin yazdığını doğrular.
+
+    dispatch_event('click') gün hücresinde bazen uygulanmıyor ve arama eski tarihte kalıyor;
+    bu yüzden gerçek tıklama kullanılır ve sonuç alandaki metinden kontrol edilir.
+    """
+    beklenen = f"{gun.day:02d} {AYLAR[gun.month - 1]} {GUNLER[gun.weekday()]}"
+    alan = page.locator(".datePickerInput.departureDate")
+    deger = alan.locator("input").first
+    gun_id = f"{gun.day:02d} {gun.month:02d} {gun.year}"
+    for deneme in range(2):
+        await (alan.dispatch_event("click") if deneme == 0 else alan.click())
+        for _ in range(4):
+            hucre = page.locator(f"span[id='{gun_id}']").first
+            try:
+                await hucre.wait_for(state="visible", timeout=1500)
+                await hucre.click()
+                break
+            except Exception:  # noqa: BLE001
+                await page.locator("th.next.available").first.click()
+        else:
+            raise RuntimeError(f"takvimde {gun_id} yok")
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:  # noqa: BLE001
+            pass
+        if (await deger.input_value()).strip() == beklenen:
+            return
+        try:  # takvim açık kaldıysa kapatıp gerçek tıklamayla tekrar dene
+            await alan.click()
+            await asyncio.sleep(0.3)
+        except Exception:  # noqa: BLE001
+            pass
+    raise RuntimeError(f"takvimde {gun:%d.%m.%Y} seçilemedi (alanda: {(await deger.input_value())!r})")
+
+
+async def sefer_listesine_git(page: Page, bacak: Bacak, yolcu: int = 1,
+                              zaman_asimi: int = 600, takilma: int = 25) -> tuple[list[tuple[str, float]], dict]:
+    """Ana sayfadaki formu kullanıcı gibi doldurup sefer listesi sayfasını açar; arama cevabını da döndürür."""
     adim = "başlangıç"
     sureler: list[tuple[str, float]] = [(adim, time.monotonic())]
     try:
@@ -689,37 +804,31 @@ async def sefer_listesine_git(page: Page, bacak: Bacak) -> list[tuple[str, float
             # klavye girişi kutuya ulaşmıyor. fill() input olayını tetikler, site listeyi süzer.
             await page.locator(alan).dispatch_event("click")
             await page.locator(alan).fill(ist["name"][:12])
-            await page.locator(f"button#{onek}-{ist['id']}").dispatch_event("click", timeout=8000)
+            dugme = page.locator(f"button#{onek}-{ist['id']}").first
+            await dugme.wait_for(state="visible", timeout=20000)  # istasyon listesi ağdan gecikebilir
+            await dugme.dispatch_event("click", timeout=8000)
 
         adim = "takvim"
-
         sureler.append((adim, time.monotonic()))
         g, a, y = (int(x) for x in bacak.tarih.split("."))
-        gun_id = f"{g:02d} {a:02d} {y}"
-        await page.locator(".datePickerInput.departureDate").dispatch_event("click")
-        for _ in range(4):
-            hucre = page.locator(f"span[id='{gun_id}']").first
-            try:
-                await hucre.wait_for(state="visible", timeout=1500)
-                await hucre.dispatch_event("click")
-                break
-            except Exception:  # noqa: BLE001
-                await page.locator("th.next.available").first.dispatch_event("click")
-        else:
-            raise RuntimeError(f"takvimde {gun_id} yok")
-        await page.keyboard.press("Escape")
+        await _tarih_sec(page, date(y, a, g))
         adim = "yolcu menüsü"
         sureler.append((adim, time.monotonic()))
         # Site, yolcu menüsü bir kez açılıp uygulanmadan aramayı başlatmıyor.
         await page.locator("[selenium-test=passenger]").dispatch_event("click")
+        for _ in range(yolcu - 1):
+            await page.locator(".passengerNumber .btn-icon-add").first.dispatch_event("click")
         await page.locator("[selenium-test=passenger-btn]").dispatch_event("click")
         adim = "sefer ara"
         sureler.append((adim, time.monotonic()))
-        await page.locator("#searchSeferButton").dispatch_event("click")
+        sonuc = await _ui_arama(page, lambda: page.locator("#searchSeferButton").dispatch_event("click"),
+                                zaman_asimi, takilma)
+        if not sonuc.get("ok"):
+            raise RuntimeError(f"arama başarısız ({sonuc.get('status')}): {sonuc.get('msg')}")
         await page.wait_for_selector("#gidis0", timeout=30000)
         await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
-        await siteyi_hazirla(page)  # goto sayfayı yeniledi, store referansını yeniden bul
-        return sureler
+        await siteyi_hazirla(page)
+        return sureler, sonuc
     except Exception as e:
         raise await _adim_hatasi(page, adim, e, sureler) from e
 
@@ -812,7 +921,8 @@ async def koltuk_sec(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
 async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet: str) -> str:
     """Sefer listesi zaten açıksa doğrudan karttan, değilse ana sayfadan başlayarak koltuk tutar."""
     if not (await sefer_listesinde_mi(page) and await page.evaluate("() => window.__tbbBacak") == bacak.anahtar):
-        return await koltuk_sec(page, bacak, tren, sinif, cinsiyet, await sefer_listesine_git(page, bacak))
+        sureler, _ = await sefer_listesine_git(page, bacak)
+        return await koltuk_sec(page, bacak, tren, sinif, cinsiyet, sureler)
     # Listede bekliyoruz: önce doğrudan karta dene. Sınıf düğmesi tıklanamaz haldeyse ekrandaki
     # liste eskidir; bir gün ileri, bir gün geri gidip tazele ve bir kez daha dene.
     try:
@@ -826,7 +936,7 @@ async def koltuk_tut(page: Page, bacak: Bacak, tren: dict, sinif: str, cinsiyet:
         await listeyi_tazele(page, bacak)
     except Exception as e:  # noqa: BLE001
         log(f"   liste tazelenemedi ({str(e).splitlines()[0]}), baştan açılıyor")
-        sureler = await sefer_listesine_git(page, bacak)
+        sureler, _ = await sefer_listesine_git(page, bacak)
     return await koltuk_sec(page, bacak, tren, sinif, cinsiyet, sureler)
 
 
@@ -841,15 +951,16 @@ def _gun_dugmesi(page: Page, gun: date):
 
 async def listeyi_tazele(page: Page, bacak: Bacak) -> None:
     """Sefer listesini yeniler; kartlar sunucudaki güncel hali gösterir."""
-    async with page.expect_response(lambda x: "train-availability" in x.url, timeout=30000):
-        await page.reload(wait_until="domcontentloaded")
+    sonuc = await _ui_arama(page, lambda: page.reload(wait_until="domcontentloaded"), 60, 30)
+    if not sonuc.get("ok"):
+        raise RuntimeError(f"arama başarısız ({sonuc.get('status')}): {sonuc.get('msg')}")
     await page.wait_for_selector("#gidis0", timeout=20000)
     await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
     await siteyi_hazirla(page)
 
 
 def cevabi_ayikla(r: dict) -> dict:
-    """train-availability cevabını JS_ARA ile aynı biçime çevirir."""
+    """train-availability cevabını botun kullandığı biçime çevirir."""
     if not isinstance(r, dict) or not r.get("trainLegs"):
         return {"ok": False, "status": 0, "msg": json.dumps(r, ensure_ascii=False)[:300]}
     trenler = []
@@ -867,7 +978,7 @@ def cevabi_ayikla(r: dict) -> dict:
     return {"ok": True, "trenler": trenler}
 
 
-async def listeden_ara(page: Page, bacak: Bacak, yolcu: int) -> dict:
+async def listeden_ara(page: Page, bacak: Bacak, zaman_asimi: int, takilma: int) -> dict:
     """Sefer listesi sayfasını yeniler: site aramayı tek istekle tekrarlar, kartlar güncellenir ve
     cevap sonuç olarak döner. Böylece yer çıkınca ekrandaki liste zaten tazedir.
 
@@ -875,27 +986,20 @@ async def listeden_ara(page: Page, bacak: Bacak, yolcu: int) -> dict:
     yenileme bu sorunu yaşamıyor ve tek istek olduğu için daha kısa sürüyor. Yenileme odak çalmaz.
     """
     try:
-        async with page.expect_response(lambda x: "train-availability" in x.url, timeout=30000) as bilgi:
-            await page.reload(wait_until="domcontentloaded")
-        cevap = await bilgi.value
+        sonuc = await _ui_arama(page, lambda: page.reload(wait_until="domcontentloaded"), zaman_asimi, takilma)
+        if not sonuc.get("ok"):
+            raise RuntimeError(f"arama başarısız ({sonuc.get('status')}): {sonuc.get('msg')}")
         await page.wait_for_selector("#gidis0", timeout=20000)
         await page.evaluate("k => { window.__tbbBacak = k }", bacak.anahtar)
         await siteyi_hazirla(page)
+        return sonuc
     except Exception as e:  # noqa: BLE001
-        log(f"   liste yenilenemedi ({str(e).splitlines()[0][:80]}), bu tur arka plandan aranıyor")
+        log(f"   liste yenilenemedi ({str(e).splitlines()[0][:80]}), sonraki tur formdan aranacak")
         try:
             await page.evaluate("() => { window.__tbbBacak = null }")  # sonraki tur listeyi baştan açsın
-            await siteyi_hazirla(page)
         except Exception:  # noqa: BLE001
             pass
-        return await page.evaluate(JS_ARA, bacak.govde(yolcu))
-    try:
-        veri = await cevap.json()
-    except Exception:  # noqa: BLE001
-        return {"ok": False, "status": cevap.status, "msg": (await cevap.text())[:300]}
-    if not cevap.ok:
-        return {"ok": False, "status": cevap.status, "msg": json.dumps(veri, ensure_ascii=False)[:300]}
-    return cevabi_ayikla(veri)
+        return {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
 
 
 async def sefer_listesinde_mi(page: Page) -> bool:
@@ -924,48 +1028,27 @@ async def siteyi_hazirla(page: Page) -> None:
             await asyncio.sleep(bekleme)
             bekleme = min(bekleme * 2, 60)
     for _ in range(30):
-        if await page.evaluate(JS_STORE_BUL):
+        if await page.evaluate(JS_HAZIR):
             return
         await asyncio.sleep(1)
-    raise RuntimeError("Sitenin store'u bulunamadı. TCDD sitesi yapısını değiştirmiş olabilir.")
+    raise RuntimeError("Sitenin uygulaması yüklenemedi. TCDD sitesi yapısını değiştirmiş olabilir.")
 
 
 async def ara(page: Page, bacak: Bacak, yolcu: int, zaman_asimi: int, takilma: int, liste: bool = False) -> dict:
     """Aramayı başlatır; captcha çıkarsa kullanıcıyı bekler, çıkmadan takılırsa bırakır.
 
+    `liste` true ise ve sayfa zaten sefer listesindeyse sayfa yenilenir; değilse ana sayfadaki
+    form doldurulup arama başlatılır. İkisinde de istek sitenin kendi kodundan çıkar.
     Captcha yokken `takilma` sn içinde cevap gelmezse istek askıda sayılır; çağıran sayfayı
     yeniler. Captcha görünürse kullanıcıya `zaman_asimi` sn tanınır.
     """
-    gorev = asyncio.create_task(listeden_ara(page, bacak, yolcu) if liste else page.evaluate(JS_ARA, bacak.govde(yolcu)))
-    uyarildi = False
-    captcha_basi: float | None = None  # kutu ne zamandan beri açık
-    loop = asyncio.get_running_loop()
-    baslangic = loop.time()
-    while not gorev.done():
-        gecen = loop.time() - baslangic
-        if gecen > zaman_asimi or (not uyarildi and captcha_basi is None and gecen > takilma):
-            gorev.cancel()
-            try:
-                teshis = await page.evaluate(JS_TESHIS)
-            except Exception as e:  # noqa: BLE001
-                teshis = f"teşhis alınamadı: {str(e).splitlines()[0]}"
-            return {"ok": False, "status": -1, "yenile": True,
-                    "msg": f"{gecen:.0f} sn cevap gelmedi, istek askıda. Sayfa: {teshis}"}
-        try:
-            acik = await page.evaluate(JS_CAPTCHA_ACIK)
-        except Exception:  # noqa: BLE001  (sayfa geçişi sırasında olabilir)
-            acik = False
-        captcha_basi = (captcha_basi or loop.time()) if acik else None
-        # Turnstile çoğu zaman kutuyu bir an açıp kendi kendine geçer; kullanıcıyı boşuna çağırma.
-        if acik and not uyarildi and loop.time() - captcha_basi >= 6:
-            uyarildi = True
-            log("🧩 CAPTCHA çıktı. Tarayıcıda kutucuğu işaretle, bekliyorum...")
-            await durum(page, "Doğrulama gerekiyor: kutucuğu işaretle", "#e67e22")
-            bildir("Bilet Avcısı: doğrulama gerekiyor (bilet DEĞİL)",
-                   "Tarayıcıda 'Gerçek kişi olduğunuzu doğrulayın' kutucuğunu işaretle.", ses="uyari")
-            await page.bring_to_front()
-        await asyncio.wait({gorev}, timeout=2)
-    return gorev.result()
+    try:
+        if liste:
+            return await listeden_ara(page, bacak, zaman_asimi, takilma)
+        _, sonuc = await sefer_listesine_git(page, bacak, yolcu, zaman_asimi, takilma)
+        return sonuc
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "status": -2, "msg": str(e).splitlines()[0]}
 
 
 async def seferleri_sectir(page: Page, b: Bacak, a: Ayarlar, args) -> list[str] | None:

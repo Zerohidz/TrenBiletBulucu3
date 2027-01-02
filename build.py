@@ -10,6 +10,9 @@ import os
 import PyInstaller.__main__
 
 sep = os.pathsep
+ek_veriler = [f"--add-data=alarm.mp3{sep}.", f"--add-data=istasyonlar.json{sep}."]
+if os.path.exists("sasageyo.mp3"):  # telifli müzik repoda tutulmaz; varsa pakete eklenir
+    ek_veriler.insert(1, f"--add-data=sasageyo.mp3{sep}.")
 PyInstaller.__main__.run([
     "bilet_avcisi.py",
     "--onefile",
@@ -17,8 +20,7 @@ PyInstaller.__main__.run([
     "--name", "BiletAvcisi",
     "--noconfirm",
     "--clean",
-    f"--add-data=alarm.mp3{sep}.",
-    f"--add-data=istasyonlar.json{sep}.",
+    *ek_veriler,
     # Playwright'ın node sürücüsü (driver/) paketin veri dosyası olarak gelir; tarayıcı gömülmez,
     # sistemdeki Edge/Chrome kullanılır.
     "--collect-data=playwright",
